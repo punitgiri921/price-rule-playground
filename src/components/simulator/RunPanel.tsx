@@ -27,7 +27,7 @@ export function DecisionBadge({ decision, large }: { decision: Decision | null; 
         "inline-flex items-center rounded-md border font-mono font-semibold",
         large ? "px-3 py-1 text-base" : "px-1.5 py-0.5 text-[11px]",
         decision === null && "border-dashed text-muted-foreground",
-        decision === "NO_RULE" || decision === "NO_DECISION"
+        decision === "UNMATCHED_COMPANY"
           ? "border-warn/40 bg-warn-soft text-warn"
           : decision !== null && "border-primary/30 bg-primary-soft text-primary",
       )}

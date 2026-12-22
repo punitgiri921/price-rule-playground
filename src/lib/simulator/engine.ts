@@ -25,8 +25,6 @@ export type NodeId =
   | "next"
   | "ruleExists"
   | "noRule"
-  | "anyValid"
-  | "noDecision"
   | "compare"
   | "buy"
   | "sell"
@@ -34,7 +32,7 @@ export type NodeId =
   | "end";
 
 export type Choice = "yes" | "no" | "below" | "above" | "equal";
-export type Decision = "BUY" | "SELL" | "HOLD" | "NO_RULE" | "NO_DECISION";
+export type Decision = "BUY" | "SELL" | "HOLD" | "UNMATCHED_COMPANY";
 
 export interface Rule {
   id: string;
@@ -133,7 +131,6 @@ const NEXT: Partial<Record<NodeId, NodeId>> = {
   notify: "isR3",
   next: "start",
   noRule: "end",
-  noDecision: "end",
   buy: "end",
   sell: "end",
   hold: "end",
@@ -148,8 +145,7 @@ const BRANCH: Partial<Record<NodeId, Partial<Record<Choice, NodeId>>>> = {
   ruleB: { yes: "alertSent", no: "skipAlert" },
   alertSent: { yes: "skipDup", no: "notify" },
   isR3: { yes: "ruleExists", no: "next" },
-  ruleExists: { yes: "anyValid", no: "noRule" },
-  anyValid: { yes: "compare", no: "noDecision" },
+  ruleExists: { yes: "compare", no: "noRule" },
   compare: { below: "buy", above: "sell", equal: "hold" },
 };
 
@@ -348,10 +344,6 @@ export function evaluate(
         ? { answer: "yes", reason: `Rule found: ${config.company} expected price ${fmtMoney(exp)}.` }
         : { answer: "no", reason: `No expected price rule for "${config.company}". Do not guess.` };
     }
-    case "anyValid":
-      return state.latestValid !== null
-        ? { answer: "yes", reason: `latest_valid_price is ${fmtMoney(state.latestValid)}.` }
-        : { answer: "no", reason: "None of the three readings was valid." };
     case "compare": {
       const exp = expectedPrice(config);
       const latest = state.latestValid;
@@ -380,8 +372,15 @@ export function forceBlockedReason(
     return "There is no Reading 4 to move on to.";
   if (node === "ruleExists" && choice === "yes" && expectedPrice(config) === null)
     return "There is no expected price to compare against.";
-  if (node === "anyValid" && choice === "yes" && state.latestValid === null)
-    return "There is no valid price to compare.";
+  // Reaching Rule C means at least one reading was valid. Forcing the last invalid reading
+  // through when no earlier reading was valid would leave Rule C with no price to compare.
+  if (
+    (node === "valid" || node === "retryValid") &&
+    choice === "yes" &&
+    state.reading === 3 &&
+    state.latestValid === null
+  )
+    return "No reading has a valid price yet, so Rule C would have nothing to compare.";
   return null;
 }
 
@@ -398,8 +397,7 @@ const DECISION_OF: Partial<Record<NodeId, Decision>> = {
   buy: "BUY",
   sell: "SELL",
   hold: "HOLD",
-  noRule: "NO_RULE",
-  noDecision: "NO_DECISION",
+  noRule: "UNMATCHED_COMPANY",
 };
 
 function enter(prev: SimState, node: NodeId, config: SimConfig): SimState {
@@ -545,26 +543,21 @@ function enter(prev: SimState, node: NodeId, config: SimConfig): SimState {
     case "ruleExists":
       note = `Rule C: look up the expected price for "${config.company}".`;
       break;
-    case "anyValid":
-      note = "Was at least one of the three readings valid?";
-      break;
     case "compare":
       note = `Compare latest_valid_price ${fmtMoney(s.latestValid)} with expected price ${fmtMoney(expectedPrice(config))}.`;
       break;
     case "buy":
     case "sell":
     case "hold":
-    case "noRule":
-    case "noDecision": {
+    case "noRule": {
       const decision = DECISION_OF[node] ?? null;
-      const error = node === "noRule" ? "No rule" : (s.rows[s.reading - 1]?.error ?? "");
+      const error =
+        node === "noRule" ? `Unmatched: no rule for ${config.company}` : (s.rows[s.reading - 1]?.error ?? "");
       s = { ...s, decision, rows: patchRow(s, { decision, error }) };
       note =
         node === "noRule"
-          ? "Decision = NO_RULE. No expected price exists, so nothing is guessed."
-          : node === "noDecision"
-            ? "Decision = NO_DECISION. A rule exists but no reading was valid."
-            : `Decision = ${decision ?? ""} (simulated rule label only).`;
+          ? `Decision = UNMATCHED_COMPANY. There is no expected price rule for ${config.company}, so nothing is guessed.`
+          : `Decision = ${decision ?? ""} (simulated rule label only).`;
       break;
     }
     case "end":
@@ -755,7 +748,7 @@ export const PRESETS: Preset[] = [
   {
     id: "missing-rule",
     label: "Missing rule",
-    hint: "No expected price — NO_RULE",
+    hint: "No expected price — UNMATCHED_COMPANY",
     config: { company: TARGET_COMPANY, readings: ["65", "72", "68"], rules: [] },
   },
   {

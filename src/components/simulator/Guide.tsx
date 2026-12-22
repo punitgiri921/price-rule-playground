@@ -58,14 +58,17 @@ export function Guide({ config }: { config: SimConfig }) {
       <div>
         <h3 className="font-semibold">After Reading 3 only — Rule C</h3>
         <ol className="mt-1.5 list-decimal space-y-1.5 pl-5 text-muted-foreground">
-          <li>No expected price for the company → NO_RULE. Nothing is guessed.</li>
+          <li>
+            No expected price for the company → UNMATCHED_COMPANY, with the error "Unmatched: no rule
+            for &lt;company&gt;". Nothing is guessed.
+          </li>
           <li>
             Compare latest_valid_price with the expected price: below → BUY, above → SELL, equal →
             HOLD.
           </li>
           <li>
-            NO_DECISION (a rule exists but no reading was valid) can now only be reached with a forced
-            branch, because a reading that stays invalid ends the run first.
+            There is no separate "any valid reading?" check. Reaching Rule C already means every
+            reading was valid, because a reading that stays invalid after its retry ends the run first.
           </li>
         </ol>
       </div>

@@ -302,12 +302,12 @@ export function InputsPanel({ config, onChange }: { config: SimConfig; onChange:
 
       <Section
         title="Expected price rules (Rule C)"
-        hint="Remove a company's rule to test NO_RULE. An expected price that is blank, text or not above zero fails startup validation."
+        hint="Remove a company's rule to test UNMATCHED_COMPANY. An expected price that is blank, text or not above zero fails startup validation."
       >
         <div className="space-y-2">
           {config.rules.length === 0 && (
             <p className="rounded-md border border-dashed px-3 py-2 text-xs text-muted-foreground">
-              No rules. Every company ends in NO_RULE.
+              No rules. Every company ends in UNMATCHED_COMPANY.
             </p>
           )}
           {config.rules.map((rule) => (
@@ -369,7 +369,7 @@ export function InputsPanel({ config, onChange }: { config: SimConfig; onChange:
                   ? `expected ${fmtMoney(expected)}`
                   : hasRule
                     ? "invalid expected price → Business Exception"
-                    : "no rule → NO_RULE"}
+                    : "no rule → UNMATCHED_COMPANY"}
               </span>
             </p>
             <Button

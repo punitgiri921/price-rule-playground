@@ -58,8 +58,35 @@ describe("Rule B / C simulator", () => {
     expect(s.rows.map((r) => r.alertSent)).toEqual([false, false, false]);
   });
 
-  it("missing rule gives NO_RULE", () => {
-    expect(runToEnd(preset("missing-rule")).decision).toBe("NO_RULE");
+  it("missing rule gives UNMATCHED_COMPANY with an error naming the company", () => {
+    const s = runToEnd(preset("missing-rule"));
+    expect(s.decision).toBe("UNMATCHED_COMPANY");
+    expect(s.rows[2]).toMatchObject({
+      decision: "UNMATCHED_COMPANY",
+      error: "Unmatched: no rule for Exenon UI Pharma",
+    });
+  });
+
+  it("a rule that exists goes straight to the comparison, with no separate valid-reading check", () => {
+    const nodes = runToEnd(DEFAULT_CONFIG).visitedNodes;
+    const i = nodes.indexOf("ruleExists");
+    expect(nodes[i + 1]).toBe("compare");
+  });
+
+  it("cannot force the last invalid reading through when no reading was valid", () => {
+    const c: SimConfig = { ...DEFAULT_CONFIG, readings: ["", "", ""] };
+    let s = createInitialState(c);
+    // Force readings 1 and 2 through, then try Reading 3.
+    for (let i = 0; i < 100; i++) {
+      if (s.current === "valid" && s.reading === 3) break;
+      const forceYes = s.current === "valid";
+      const r = advance(s, c, forceYes ? { choice: "yes", allowOverride: true } : {});
+      if (!r.ok) throw new Error(r.reason);
+      s = r.state;
+    }
+    expect(s.current).toBe("valid");
+    expect(s.latestValid).toBeNull();
+    expect(advance(s, c, { choice: "yes", allowOverride: true }).ok).toBe(false);
   });
 
   it("above expected is SELL and equal is HOLD", () => {
