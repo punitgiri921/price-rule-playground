@@ -2,223 +2,275 @@ import { describe, expect, it } from "vitest";
 
 import {
   DEFAULT_CONFIG,
-  PRESETS,
   advance,
-  applyPreset,
   createInitialState,
+  defaultConfig,
   parsePrice,
+  presetConfig,
   runToEnd,
+  summarize,
   type SimConfig,
+  type SimState,
 } from "@/lib/simulator/engine";
 
-function preset(id: string): SimConfig {
-  const p = PRESETS.find((x) => x.id === id);
-  if (!p) throw new Error(`missing preset ${id}`);
-  return applyPreset(DEFAULT_CONFIG, p);
+const DATE = new Date(2026, 11, 23);
+const run = (c: SimConfig) => runToEnd(c, DATE);
+const rowsOf = (s: SimState, company: string) => s.rows.filter((r) => r.company === company);
+const codes = (s: SimState) => s.exceptions.map((e) => e.code);
+
+/** Steps on the computed branches until `stop` is true. */
+function stepUntil(c: SimConfig, stop: (s: SimState) => boolean): SimState {
+  let s = createInitialState(c, DATE);
+  for (let i = 0; i < 2000 && !stop(s); i++) {
+    const r = advance(s, c);
+    if (!r.ok) throw new Error(r.reason);
+    s = r.state;
+  }
+  return s;
 }
-const alerts = (c: SimConfig) => runToEnd(c).rows.map((r) => r.alertSent);
 
-describe("Rule B / C simulator", () => {
-  it("default run: config passes, one notification on Reading 1, then BUY from 68 vs 75", () => {
-    const s = runToEnd(DEFAULT_CONFIG);
-    expect(s.configOk).toBe(true);
-    expect(s.exception).toBeNull();
+describe("default run over 3 companies", () => {
+  const s = run(DEFAULT_CONFIG);
+
+  it("checks the config, opens the page and reads the dropdown before the first company", () => {
+    expect(s.visitedNodes.slice(0, 11)).toEqual([
+      "begin",
+      "cfgExists",
+      "settingsValid",
+      "pricesValid",
+      "cfgOk",
+      "openPage",
+      "pageOk",
+      "readDropdown",
+      "hasCompanies",
+      "companyStart",
+      "nameShown",
+    ]);
+  });
+
+  it("writes 3 rows per company with all Step 8 columns filled", () => {
+    expect(s.rows).toHaveLength(9);
+    expect(s.rows.every((r) => r.saved === "results" && r.status === "OK")).toBe(true);
+    expect(s.rows.map((r) => r.readingNo)).toEqual([1, 2, 3, 1, 2, 3, 1, 2, 3]);
+    expect(s.runId).toBe("RUN-20261223-0930");
+    for (const r of s.rows) {
+      expect(r.lastUpdated).toMatch(/^\d\d:\d\d:\d\d$/);
+      expect(r.capturedAt).toMatch(/^\d\d:\d\d:\d\d$/);
+    }
+  });
+
+  it("decides on Reading 3 only: BUY, SELL and HOLD", () => {
+    expect(s.rows.map((r) => r.decision)).toEqual([null, null, "BUY", null, null, "SELL", null, null, "HOLD"]);
+  });
+
+  it("sends one notification, on Exenon Reading 1, and fills BelowThreshold for Exenon only", () => {
     expect(s.notifications).toHaveLength(1);
-    expect(s.notifications[0]?.reading).toBe(1);
-    expect(s.rows.map((r) => r.alertSent)).toEqual([true, false, false]);
-    expect(s.rows.map((r) => r.attempts)).toEqual([1, 1, 1]);
-    expect(s.latestValid).toBe(68);
-    expect(s.decision).toBe("BUY");
+    expect(s.notifications[0]).toMatchObject({ company: "Exenon UI Pharma", reading: 1 });
+    expect(rowsOf(s, "Exenon UI Pharma").map((r) => r.belowThreshold)).toEqual([true, false, true]);
+    expect(rowsOf(s, "Company C").map((r) => r.belowThreshold)).toEqual([null, null, null]);
   });
 
-  it("attaches the decision only to the Reading 3 row", () => {
-    expect(runToEnd(DEFAULT_CONFIG).rows.map((r) => r.decision)).toEqual([null, null, "BUY"]);
+  it("ends with a summary, closes the browser and exits with code 0", () => {
+    expect(s.visitedNodes.slice(-3)).toEqual(["summary", "close", "end"]);
+    expect(s.exitCode).toBe(0);
+    expect(s.stopped).toBeNull();
+    expect(summarize(s)).toMatchObject({ rowsWritten: 9, alerts: 1 });
   });
 
+  it("uses the interval between readings of one company", () => {
+    const secs = rowsOf(s, "Exenon UI Pharma").map((r) => {
+      const [h = 0, m = 0, x = 0] = r.capturedAt.split(":").map(Number);
+      return h * 3600 + m * 60 + x;
+    });
+    expect((secs[1] ?? 0) - (secs[0] ?? 0)).toBe(4);
+    expect((secs[2] ?? 0) - (secs[1] ?? 0)).toBe(4);
+  });
+});
+
+describe("Rule B", () => {
   it("exactly $70 is not below the threshold; 69.99 is", () => {
-    const s = runToEnd(preset("boundary"));
-    expect(s.rows.map((r) => r.belowThreshold)).toEqual([false, true, false]);
-    expect(s.rows.map((r) => r.alertSent)).toEqual([false, true, false]);
+    const ex = rowsOf(run(presetConfig("boundary")), "Exenon UI Pharma");
+    expect(ex.map((r) => r.belowThreshold)).toEqual([false, true, false]);
+    expect(ex.map((r) => r.alertSent)).toEqual([false, true, false]);
   });
 
-  it("sends only one notification when every reading is below threshold", () => {
-    const s = runToEnd(preset("repeated"));
+  it("EX-10: only one notification when Exenon stays below", () => {
+    const s = run(presetConfig("repeated"));
     expect(s.notifications).toHaveLength(1);
-    expect(s.runAlertSent).toBe(true);
+    expect(rowsOf(s, "Exenon UI Pharma").map((r) => r.alertSent)).toEqual([true, false, false]);
+    expect(codes(s).filter((c) => c === "EX-10")).toHaveLength(2);
   });
 
-  it("never alerts for a non-target company", () => {
-    expect(alerts(preset("non-target"))).toEqual([false, false, false]);
-    expect(runToEnd(preset("non-target")).decision).toBe("HOLD");
+  it("never alerts for another company, even below the threshold", () => {
+    const s = run(presetConfig("default"));
+    expect(rowsOf(s, "Company C").every((r) => r.alertSent === false)).toBe(true);
   });
 
   it("sends nothing when the alert was already sent before the run", () => {
-    const s = runToEnd({ ...DEFAULT_CONFIG, initialAlertSent: true });
-    expect(s.notifications).toHaveLength(0);
-    expect(s.rows.map((r) => r.alertSent)).toEqual([false, false, false]);
+    expect(run({ ...defaultConfig(), initialAlertSent: true }).notifications).toHaveLength(0);
+  });
+});
+
+describe("readings: retry, PRICE_ERROR and STALE", () => {
+  it("a valid retry gives Status OK on attempt 2", () => {
+    const s = run(presetConfig("retry-ok"));
+    expect(rowsOf(s, "Exenon UI Pharma")[1]).toMatchObject({ status: "OK", attempts: 2, price: 68, error: "" });
   });
 
-  it("missing rule gives UNMATCHED_COMPANY with an error naming the company", () => {
-    const s = runToEnd(preset("missing-rule"));
-    expect(s.decision).toBe("UNMATCHED_COMPANY");
-    expect(s.rows[2]).toMatchObject({
-      decision: "UNMATCHED_COMPANY",
-      error: "Unmatched: no rule for Exenon UI Pharma",
+  it("EX-04: invalid after the retry is PRICE_ERROR, and the run carries on", () => {
+    const s = run(presetConfig("price-error"));
+    const ex = rowsOf(s, "Exenon UI Pharma");
+    expect(ex[1]).toMatchObject({ status: "PRICE_ERROR", attempts: 2, alertSent: false, price: null });
+    expect(ex[1]?.error).toContain("EX-04");
+    expect(ex[2]).toMatchObject({ status: "OK", decision: "BUY" });
+    expect(s.rows).toHaveLength(9);
+    expect(s.exitCode).toBe(0);
+  });
+
+  it("retries follow the config count", () => {
+    expect(rowsOf(run({ ...presetConfig("price-error"), retries: "3" }), "Exenon UI Pharma")[1]?.attempts).toBe(4);
+    expect(rowsOf(run({ ...presetConfig("price-error"), retries: "0" }), "Exenon UI Pharma")[1]?.attempts).toBe(1);
+  });
+
+  it("a bad Reading 3 gives NO_DECISION", () => {
+    const s = run(presetConfig("r3-bad"));
+    expect(rowsOf(s, "Exenon UI Pharma")[2]).toMatchObject({ status: "PRICE_ERROR", decision: "NO_DECISION" });
+  });
+
+  it("EX-05: an unchanged Last Updated is STALE with no alert", () => {
+    const s = run(presetConfig("stale"));
+    const b = rowsOf(s, "Company B");
+    expect(b[1]).toMatchObject({ status: "STALE", alertSent: false });
+    expect(b[1]?.lastUpdated).toBe(b[0]?.lastUpdated);
+    expect(b[2]?.decision).toBe("SELL");
+    expect(codes(s)).toContain("EX-05");
+  });
+
+  it("a STALE Reading 3 gives NO_DECISION", () => {
+    const c = presetConfig("stale");
+    const s = run({
+      ...c,
+      companies: c.companies.map((x, i) => (i === 1 ? { ...x, refreshed: [true, true, false] as [boolean, boolean, boolean] } : x)),
     });
-  });
-
-  it("a rule that exists goes straight to the comparison, with no separate valid-reading check", () => {
-    const nodes = runToEnd(DEFAULT_CONFIG).visitedNodes;
-    const i = nodes.indexOf("ruleExists");
-    expect(nodes[i + 1]).toBe("compare");
-  });
-
-  it("cannot force the last invalid reading through when no reading was valid", () => {
-    const c: SimConfig = { ...DEFAULT_CONFIG, readings: ["", "", ""] };
-    let s = createInitialState(c);
-    // Force readings 1 and 2 through, then try Reading 3.
-    for (let i = 0; i < 100; i++) {
-      if (s.current === "valid" && s.reading === 3) break;
-      const forceYes = s.current === "valid";
-      const r = advance(s, c, forceYes ? { choice: "yes", allowOverride: true } : {});
-      if (!r.ok) throw new Error(r.reason);
-      s = r.state;
-    }
-    expect(s.current).toBe("valid");
-    expect(s.latestValid).toBeNull();
-    expect(advance(s, c, { choice: "yes", allowOverride: true }).ok).toBe(false);
-  });
-
-  it("above expected is SELL and equal is HOLD", () => {
-    expect(runToEnd({ ...DEFAULT_CONFIG, readings: ["80", "80", "80"] }).decision).toBe("SELL");
-    expect(runToEnd({ ...DEFAULT_CONFIG, readings: ["75", "75", "75"] }).decision).toBe("HOLD");
+    expect(rowsOf(s, "Company B")[2]).toMatchObject({ status: "STALE", decision: "NO_DECISION" });
   });
 
   it("treats blank, text, non-finite, zero and negative values as invalid prices", () => {
-    expect(parsePrice("")).toBeNull();
-    expect(parsePrice("abc")).toBeNull();
-    expect(parsePrice("Infinity")).toBeNull();
-    expect(parsePrice("0")).toBeNull();
-    expect(parsePrice("-5")).toBeNull();
+    for (const v of ["", "abc", "NaN", "Infinity", "0", "-5"]) expect(parsePrice(v)).toBeNull();
     expect(parsePrice(" 69.99 ")).toBe(69.99);
   });
+});
 
+describe("companies", () => {
+  it("EX-03: a company that never shows is FAILED and the next company still runs", () => {
+    const s = run(presetConfig("company-failed"));
+    const b = rowsOf(s, "Company B");
+    expect(b).toHaveLength(1);
+    expect(b[0]).toMatchObject({ status: "FAILED", readingNo: null, saved: "results" });
+    expect(rowsOf(s, "Company C")).toHaveLength(3);
+    expect(s.exitCode).toBe(0);
+  });
+
+  it("a company shown on the retry is read normally", () => {
+    const c = defaultConfig();
+    const s = run({ ...c, companies: c.companies.map((x, i) => (i === 1 ? { ...x, search: "once" as const } : x)) });
+    expect(rowsOf(s, "Company B")).toHaveLength(3);
+    expect(codes(s)).not.toContain("EX-03");
+  });
+
+  it("EX-06: a dropdown company with no expected price is UNMATCHED_COMPANY", () => {
+    const s = run(presetConfig("unmatched"));
+    expect(rowsOf(s, "Company C")[2]).toMatchObject({
+      decision: "UNMATCHED_COMPANY",
+      error: "EX-06 Unmatched: no rule for Company C",
+    });
+  });
+});
+
+describe("saving", () => {
+  it("EX-08: a locked results file sends rows to the backup file", () => {
+    const s = run(presetConfig("file-locked"));
+    expect(s.rows.every((r) => r.saved === "backup")).toBe(true);
+    expect(codes(s).filter((c) => c === "EX-08")).toHaveLength(1);
+    expect(s.exceptions.find((e) => e.code === "EX-08")?.text).toContain("output/results_backup_RUN-20261223-0930.xlsx");
+  });
+});
+
+describe("run-stopping exceptions", () => {
+  it("EX-07: a bad config stops before the browser opens, exit code 1", () => {
+    const s = run(presetConfig("bad-config"));
+    expect(s.stopped).toBe("EX-07");
+    expect(s.exitCode).toBe(1);
+    expect(s.visitedNodes).not.toContain("openPage");
+    expect(s.rows).toHaveLength(0);
+  });
+
+  it("EX-07 checks interval, retries, output path and every expected price", () => {
+    const base = defaultConfig();
+    for (const c of [
+      { ...base, intervalSec: "0" },
+      { ...base, retries: "-1" },
+      { ...base, retries: "1.5" },
+      { ...base, outputPath: "output/report.xlsx" },
+      { ...base, configExists: false },
+      { ...base, rules: base.rules.map((r, i) => (i === 2 ? { ...r, expected: "abc" } : r)) },
+    ])
+      expect(run(c).stopped).toBe("EX-07");
+  });
+
+  it("EX-01: a page that never works is retried, then stops with exit code 1", () => {
+    const s = run(presetConfig("page-down"));
+    expect(s.stopped).toBe("EX-01");
+    expect(s.pageAttempt).toBe(2);
+    expect(s.visitedNodes.slice(-2)).toEqual(["close", "end"]);
+    expect(s.exitCode).toBe(1);
+  });
+
+  it("a page that works on the retry carries on", () => {
+    const s = run({ ...defaultConfig(), page: "once" });
+    expect(s.stopped).toBeNull();
+    expect(s.rows).toHaveLength(9);
+  });
+
+  it("EX-02: a missing dropdown stops with exit code 1", () => {
+    const s = run(presetConfig("dropdown-missing"));
+    expect(s.stopped).toBe("EX-02");
+    expect(s.exitCode).toBe(1);
+    expect(run({ ...defaultConfig(), companies: [] }).stopped).toBe("EX-02");
+  });
+
+  it("EX-09: an unexpected error closes the browser; readings not reached are NOT_PROCESSED", () => {
+    const s = run(presetConfig("unexpected"));
+    expect(s.stopped).toBe("EX-09");
+    expect(rowsOf(s, "Exenon UI Pharma").every((r) => r.status === "OK")).toBe(true);
+    expect(rowsOf(s, "Company B").map((r) => r.status)).toEqual(["NOT_PROCESSED", "NOT_PROCESSED", "NOT_PROCESSED"]);
+    expect(rowsOf(s, "Company C")).toHaveLength(3);
+    expect(s.visitedNodes.slice(-2)).toEqual(["close", "end"]);
+  });
+});
+
+describe("teaching override", () => {
   it("rejects a branch that contradicts the data unless override is on", () => {
-    let s = createInitialState(DEFAULT_CONFIG);
-    while (s.current !== "valid") {
-      const r = advance(s, DEFAULT_CONFIG);
-      if (!r.ok) throw new Error(r.reason);
-      s = r.state;
-    }
+    const s = stepUntil(DEFAULT_CONFIG, (x) => x.current === "priceValid");
     expect(advance(s, DEFAULT_CONFIG, { choice: "no" }).ok).toBe(false);
     const forced = advance(s, DEFAULT_CONFIG, { choice: "no", allowOverride: true });
     expect(forced.ok && forced.state.lastBranch?.forced).toBe(true);
   });
-});
 
-describe("startup configuration validation", () => {
-  const stopsBeforeReading1 = (c: SimConfig, reason: string) => {
-    const s = runToEnd(c);
-    expect(s.configOk).toBe(false);
-    expect(s.exception).toContain("Business Exception");
-    expect(s.exception).toContain(reason);
-    expect(s.visitedNodes).not.toContain("start");
-    expect(s.visitedNodes).not.toContain("ruleB");
-    expect(s.visitedNodes).not.toContain("ruleExists");
-    expect(s.rows.map((r) => r.status)).toEqual(["NOT_PROCESSED", "NOT_PROCESSED", "NOT_PROCESSED"]);
-    expect(s.notifications).toHaveLength(0);
-    expect(s.decision).toBeNull();
-  };
-
-  it("validates the configuration before Reading 1 starts", () => {
-    const nodes = runToEnd(DEFAULT_CONFIG).visitedNodes;
-    expect(nodes.slice(0, 6)).toEqual(["begin", "cfgExists", "thrValid", "rulesValid", "cfgOk", "start"]);
-  });
-
-  it("missing config stops the run before Reading 1", () => {
-    stopsBeforeReading1(preset("config-missing"), "Config file is missing");
-  });
-
-  it("threshold must be present, numeric, finite and greater than zero", () => {
-    stopsBeforeReading1(preset("bad-threshold"), "Threshold");
-    for (const threshold of ["", "abc", "-1", "Infinity"])
-      stopsBeforeReading1({ ...DEFAULT_CONFIG, threshold }, "Threshold");
-  });
-
-  it("every expected price must be valid, even for a company that is not selected", () => {
-    stopsBeforeReading1(preset("bad-expected"), "Expected price");
-    stopsBeforeReading1(
-      {
-        ...DEFAULT_CONFIG,
-        rules: [...DEFAULT_CONFIG.rules, { id: "x", company: "Other company", expected: "0" }],
-      },
-      'Expected price for "Other company"',
-    );
-  });
-
-  it("rule company names must be non-empty and unique", () => {
-    const rule = DEFAULT_CONFIG.rules[0];
-    if (!rule) throw new Error("missing default rule");
-    stopsBeforeReading1({ ...DEFAULT_CONFIG, rules: [rule, { ...rule, id: "dup" }] }, "more than one rule");
-    stopsBeforeReading1({ ...DEFAULT_CONFIG, rules: [{ ...rule, company: " " }] }, "empty company name");
-  });
-
-  it("a broken configuration cannot be forced through with the override", () => {
-    const c = preset("config-missing");
-    let s = createInitialState(c);
-    while (s.current !== "cfgExists") {
-      const r = advance(s, c);
-      if (!r.ok) throw new Error(r.reason);
-      s = r.state;
-    }
+  it("an invalid price can't be forced through as valid", () => {
+    const c = presetConfig("price-error");
+    const s = stepUntil(c, (x) => x.current === "priceValid" && x.reading === 2);
     expect(advance(s, c, { choice: "yes", allowOverride: true }).ok).toBe(false);
   });
-});
 
-describe("retry an invalid reading exactly once", () => {
-  it("first attempt invalid, retry valid: the run continues with the retry value", () => {
-    const s = runToEnd(preset("retry-ok"));
-    expect(s.exception).toBeNull();
-    expect(s.rows[1]).toMatchObject({ status: "VALID", attempts: 2, price: 68, error: "" });
-    expect(s.rows.map((r) => r.attempts)).toEqual([1, 2, 1]);
-    expect(s.decision).toBe("BUY");
+  it("a broken config can't be forced through", () => {
+    const c = presetConfig("bad-config");
+    const s = stepUntil(c, (x) => x.current === "settingsValid");
+    expect(advance(s, c, { choice: "yes", allowOverride: true }).ok).toBe(false);
   });
 
-  it("Rule C uses a retry value from Reading 3", () => {
-    const s = runToEnd(preset("retry-r3"));
-    expect(s.latestValid).toBe(68);
-    expect(s.rows[2]).toMatchObject({ status: "VALID", attempts: 2, decision: "BUY" });
-  });
-
-  it("Rule B runs on the retry value, only after it passed validation", () => {
-    const s = runToEnd({ ...DEFAULT_CONFIG, readings: ["", "72", "71"], retries: ["65", "", ""] });
-    expect(s.notifications).toHaveLength(1);
-    expect(s.rows[0]).toMatchObject({ attempts: 2, belowThreshold: true, alertSent: true });
-    expect(s.runAlertSent).toBe(true);
-  });
-
-  it("both attempts invalid: Business Exception, later readings and Rule C do not run", () => {
-    const s = runToEnd(preset("retry-fail"));
-    expect(s.exception).toBe("Business Exception: Reading 2 remained invalid after 1 retry");
-    expect(s.rows[1]).toMatchObject({ status: "PRICE_ERROR", attempts: 2, alertSent: false });
-    expect(s.rows[1]?.error).toContain("PRICE_ERROR");
-    expect(s.rows[2]).toMatchObject({ status: "NOT_PROCESSED", attempts: 0, decision: null });
-    expect(s.latestValid).toBe(65);
-    expect(s.decision).toBeNull();
-    expect(s.visitedNodes).not.toContain("ruleExists");
-    expect(s.visitedNodes.filter((n) => n === "start")).toHaveLength(2);
-  });
-
-  it("a valid first attempt ignores the retry value", () => {
-    const s = runToEnd({ ...DEFAULT_CONFIG, retries: ["1", "2", "3"] });
-    expect(s.rows.map((r) => r.price)).toEqual([65, 72, 68]);
-    expect(s.rows.map((r) => r.attempts)).toEqual([1, 1, 1]);
-  });
-
-  it("all readings invalid stops at Reading 1 with no alert", () => {
-    const s = runToEnd(preset("all-invalid"));
-    expect(s.exception).toBe("Business Exception: Reading 1 remained invalid after 1 retry");
-    expect(s.notifications).toHaveLength(0);
-    expect(s.latestValid).toBeNull();
+  it("loop counts can't be forced", () => {
+    const s = stepUntil(DEFAULT_CONFIG, (x) => x.current === "moreReadings");
+    expect(advance(s, DEFAULT_CONFIG, { choice: "no", allowOverride: true }).ok).toBe(false);
   });
 });

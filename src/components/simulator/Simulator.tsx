@@ -8,16 +8,15 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
-  DEFAULT_CONFIG,
   PRESETS,
+  STOP_CODES,
   advance,
-  applyPreset,
   choicesFor,
   createInitialState,
+  defaultConfig,
   evaluate,
   forceBlockedReason,
   isDecisionNode,
-  thresholdOf,
   type Choice,
   type SimConfig,
   type SimState,
@@ -27,7 +26,8 @@ import { cn } from "@/lib/utils";
 import { Flowchart } from "./Flowchart";
 import { Guide } from "./Guide";
 import { InputsPanel } from "./InputsPanel";
-import { DecisionBadge, RunPanel } from "./RunPanel";
+import { ExceptionsPanel } from "./ExceptionsPanel";
+import { RunPanel } from "./RunPanel";
 import { CHOICE_LABEL, NODE_TITLE, choiceTone } from "./labels";
 
 const SPEEDS: Record<string, { label: string; ms: number }> = {
@@ -36,25 +36,26 @@ const SPEEDS: Record<string, { label: string; ms: number }> = {
   fast: { label: "Fast", ms: 350 },
 };
 
-function presetMatches(config: SimConfig, id: string): boolean {
-  const p = PRESETS.find((x) => x.id === id);
-  if (!p) return false;
-  const key = (c: SimConfig) =>
-    JSON.stringify([
-      c.company,
-      c.readings,
-      c.retries,
-      c.threshold,
-      c.configExists,
-      c.initialAlertSent,
-      c.rules.map((r) => [r.company, r.expected]),
-    ]);
-  return key(config) === key(applyPreset(config, p));
+const PRESET_KEYS = PRESETS.map((p) => ({ id: p.id, key: JSON.stringify(p.build()) }));
+
+function matchingPreset(config: SimConfig) {
+  const key = JSON.stringify(config);
+  const hit = PRESET_KEYS.find((p) => p.key === key);
+  return hit ? PRESETS.find((p) => p.id === hit.id) : undefined;
+}
+
+function phaseLabel(state: SimState, total: number): string {
+  if (state.companyIndex >= 0 && state.current !== "summary" && state.current !== "close" && state.current !== "end") {
+    const company = `Company ${state.companyIndex + 1} of ${total}`;
+    return state.reading > 0 ? `${company} · Reading ${state.reading} of 3 · try ${state.attempt}` : company;
+  }
+  if (state.current === "summary" || state.current === "close") return "Finish";
+  return state.configOk === true ? "Open page" : "Config check";
 }
 
 export function Simulator() {
-  const [config, setConfig] = useState<SimConfig>(DEFAULT_CONFIG);
-  const [history, setHistory] = useState<SimState[]>(() => [createInitialState(DEFAULT_CONFIG)]);
+  const [config, setConfig] = useState<SimConfig>(defaultConfig);
+  const [history, setHistory] = useState<SimState[]>(() => [createInitialState(defaultConfig())]);
   const [running, setRunning] = useState(false);
   const [override, setOverride] = useState(false);
   const [speed, setSpeed] = useState("normal");
@@ -109,15 +110,22 @@ export function Simulator() {
     shown.current = count;
   }, [state.notifications]);
 
-  // Announce a Business Exception once when it happens.
-  const announced = useRef<string | null>(null);
+  // Show each exception once, the moment it happens.
+  const announced = useRef(0);
   useEffect(() => {
-    if (state.exception && state.exception !== announced.current)
-      toast.error("Run terminated", { description: state.exception });
-    announced.current = state.exception;
-  }, [state.exception]);
+    const count = state.exceptions.length;
+    if (count > announced.current) {
+      const latest = state.exceptions[count - 1];
+      if (latest) {
+        const show = STOP_CODES.includes(latest.code) ? toast.error : toast.warning;
+        show(`${latest.code}${STOP_CODES.includes(latest.code) ? " · run stopped" : ""}`, { description: latest.text });
+      }
+    }
+    announced.current = count;
+  }, [state.exceptions]);
 
-  const activePreset = PRESETS.find((p) => presetMatches(config, p.id));
+  const activePreset = matchingPreset(config);
+  const total = state.dropdown?.length ?? config.companies.length;
 
   return (
     <div className="min-h-screen bg-background">
@@ -125,12 +133,13 @@ export function Simulator() {
         <div className="mx-auto grid max-w-[1400px] grid-cols-[minmax(0,1fr)] gap-3 px-4 py-4 sm:px-6 md:grid-cols-[minmax(0,1fr)_auto] md:items-end">
           <div className="min-w-0">
             <p className="font-mono text-xs font-medium tracking-wider text-primary uppercase">
-              Step 7 · Apply Rule B / C
+              Steps 1–10 · Price bot process
             </p>
             <h1 className="mt-1 text-2xl font-bold tracking-tight sm:text-3xl">RPA Rule Flow Simulator</h1>
             <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
-              Check the configuration, then walk through three stock-price readings and watch how the
-              retry, the alert rule and the final decision rule are applied.
+              Check the config, open the page, then go through every company: three readings each, the
+              alert rule, the decision rule and saving to Excel. Exceptions EX-01 to EX-10 show the moment
+              they happen.
             </p>
           </div>
           <p className="inline-flex items-center gap-1.5 justify-self-start rounded-full border border-warn/40 bg-warn-soft px-3 py-1 text-xs font-medium text-warn md:justify-self-end">
@@ -148,7 +157,7 @@ export function Simulator() {
               type="button"
               title={p.hint}
               aria-pressed={activePreset?.id === p.id}
-              onClick={() => changeConfig(applyPreset(config, p))}
+              onClick={() => changeConfig(p.build())}
               className={cn(
                 "shrink-0 cursor-pointer rounded-full border px-3 py-1.5 text-sm font-medium transition-colors",
                 activePreset?.id === p.id
@@ -225,7 +234,7 @@ export function Simulator() {
             className={cn(
               "grid grid-cols-[minmax(0,1fr)] items-center gap-2 rounded-lg border px-3 py-2 md:grid-cols-[minmax(0,1fr)_auto]",
               state.done
-                ? state.exception
+                ? state.stopped
                   ? "border-no/50 bg-no-soft"
                   : "border-primary/40 bg-primary-soft"
                 : "bg-background",
@@ -238,10 +247,10 @@ export function Simulator() {
                 {node === null
                   ? "Ready"
                   : state.done
-                    ? state.exception
-                      ? "Run terminated"
-                      : "Final outcome"
-                    : `Step ${state.step} · ${state.reading === 0 ? "Startup check" : `Reading ${state.reading} of 3 · attempt ${state.attempt}`} · ${atDecision ? "decision" : "action"}`}
+                    ? state.stopped
+                      ? "Run stopped"
+                      : "Run complete"
+                    : `Step ${state.step} · ${phaseLabel(state, total)} · ${atDecision ? "decision" : "action"}`}
               </p>
               <p className="text-sm font-semibold">
                 {node === null ? "Press Next step or Run automatically to begin." : NODE_TITLE[node]}
@@ -255,14 +264,16 @@ export function Simulator() {
               )}
             </div>
 
-            {state.done &&
-              (state.exception ? (
-                <span className="inline-flex items-center rounded-md border border-no/50 bg-card px-3 py-1 font-mono text-sm font-semibold text-no">
-                  BUSINESS EXCEPTION
-                </span>
-              ) : (
-                <DecisionBadge decision={state.decision} large />
-              ))}
+            {state.done && (
+              <span
+                className={cn(
+                  "inline-flex items-center rounded-md border bg-card px-3 py-1 font-mono text-sm font-semibold",
+                  state.stopped ? "border-no/50 text-no" : "border-yes/50 text-yes",
+                )}
+              >
+                {state.stopped ? `${state.stopped} · EXIT 1` : "DONE · EXIT 0"}
+              </span>
+            )}
 
             {node !== null && atDecision && computed && !running && (
               <div className="flex flex-wrap items-center gap-2">
@@ -306,7 +317,7 @@ export function Simulator() {
         </div>
       </div>
 
-      <main className="mx-auto grid max-w-[1400px] grid-cols-[minmax(0,1fr)] gap-5 px-4 py-5 sm:px-6 lg:grid-cols-[minmax(0,1fr)_470px] lg:items-start">
+      <main className="mx-auto grid max-w-[1400px] grid-cols-[minmax(0,1fr)] gap-5 px-4 py-5 sm:px-6 lg:grid-cols-[minmax(0,1fr)_520px] lg:items-start">
         <section className="rounded-xl border bg-card p-3 shadow-panel sm:p-4" aria-label="Flowchart">
           <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
             <span className="font-semibold text-foreground">Flowchart</span>
@@ -320,15 +331,23 @@ export function Simulator() {
               <span className="h-1 w-5 rounded bg-primary" /> Active step
             </span>
           </div>
-          <Flowchart state={state} threshold={thresholdOf(config)} />
+          <Flowchart state={state} config={config} />
         </section>
 
         <aside className="rounded-xl border bg-card shadow-panel lg:sticky lg:top-[150px] lg:max-h-[calc(100vh-166px)] lg:overflow-y-auto">
           <Tabs value={tab} onValueChange={setTab}>
             <div className="sticky top-0 z-10 border-b bg-card p-3">
-              <TabsList className="grid w-full grid-cols-3">
+              <TabsList className="grid w-full grid-cols-4">
                 <TabsTrigger value="run">Live run</TabsTrigger>
-                <TabsTrigger value="inputs">Inputs &amp; rules</TabsTrigger>
+                <TabsTrigger value="inputs">Inputs</TabsTrigger>
+                <TabsTrigger value="exceptions">
+                  Exceptions
+                  {state.exceptions.length > 0 && (
+                    <span className="ml-1 rounded-full bg-warn-soft px-1.5 font-mono text-[10px] text-warn">
+                      {state.exceptions.length}
+                    </span>
+                  )}
+                </TabsTrigger>
                 <TabsTrigger value="guide">How it works</TabsTrigger>
               </TabsList>
             </div>
@@ -338,6 +357,9 @@ export function Simulator() {
               </TabsContent>
               <TabsContent value="inputs" className="mt-0">
                 <InputsPanel config={config} onChange={changeConfig} />
+              </TabsContent>
+              <TabsContent value="exceptions" className="mt-0">
+                <ExceptionsPanel state={state} />
               </TabsContent>
               <TabsContent value="guide" className="mt-0">
                 <h2 className="mb-3 text-base font-semibold">How the logic works</h2>

@@ -9,9 +9,12 @@ import { Switch } from "@/components/ui/switch";
 import {
   TARGET_COMPANY,
   configProblem,
-  expectedPrice,
+  expectedFor,
   fmtMoney,
+  newCompany,
   parsePrice,
+  type CompanyInput,
+  type FailMode,
   type SimConfig,
 } from "@/lib/simulator/engine";
 import { cn } from "@/lib/utils";
@@ -25,6 +28,63 @@ function Section({ title, hint, children }: { title: string; hint?: string; chil
       </div>
       {children}
     </section>
+  );
+}
+
+function SwitchRow({
+  id,
+  label,
+  hint,
+  checked,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  hint: string;
+  checked: boolean;
+  onChange: (v: boolean) => void;
+}) {
+  return (
+    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-md border bg-card px-3 py-2.5">
+      <div className="min-w-0">
+        <Label htmlFor={id} className="text-sm">
+          {label}
+        </Label>
+        <p className="text-xs text-muted-foreground">{hint}</p>
+      </div>
+      <Switch id={id} checked={checked} onCheckedChange={onChange} />
+    </div>
+  );
+}
+
+function TextField({
+  id,
+  label,
+  value,
+  valid,
+  onChange,
+  mono = true,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  valid: boolean;
+  onChange: (v: string) => void;
+  mono?: boolean;
+}) {
+  return (
+    <div className="space-y-1">
+      <Label htmlFor={id} className="text-xs">
+        {label}
+      </Label>
+      <Input
+        id={id}
+        value={value}
+        placeholder="blank"
+        onChange={(ev) => onChange(ev.target.value)}
+        className={cn("h-9", mono && "font-mono", !valid && "border-no")}
+      />
+    </div>
   );
 }
 
@@ -53,115 +113,192 @@ function CompanyNameField({
       onKeyDown={(ev) => {
         if (ev.key === "Enter") ev.currentTarget.blur();
       }}
-      className="h-8 text-sm"
+      className="h-8 text-sm font-semibold"
     />
   );
 }
 
-function NumberField({
-  id,
-  value,
-  onCommit,
-  min,
-  step,
-}: {
-  id: string;
-  value: number;
-  onCommit: (n: number) => void;
-  min: number;
-  step: string;
-}) {
-  const [draft, setDraft] = useState(String(value));
-  useEffect(() => setDraft(String(value)), [value]);
+const FAIL_LABEL: Record<FailMode, string> = { ok: "Works", once: "Fails once", always: "Always fails" };
+
+function FailSelect({ id, value, onChange, label }: { id: string; value: FailMode; onChange: (v: FailMode) => void; label: string }) {
   return (
-    <Input
-      id={id}
-      type="number"
-      inputMode="decimal"
-      min={min}
-      step={step}
-      value={draft}
-      onChange={(ev) => {
-        setDraft(ev.target.value);
-        const n = Number(ev.target.value);
-        if (ev.target.value.trim() !== "" && Number.isFinite(n) && n >= min) onCommit(n);
-      }}
-      onBlur={() => setDraft(String(value))}
-      className="h-9 font-mono"
-    />
+    <Select value={value} onValueChange={(v) => onChange(v as FailMode)}>
+      <SelectTrigger id={id} className="h-8 text-xs" aria-label={label}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {(Object.keys(FAIL_LABEL) as FailMode[]).map((m) => (
+          <SelectItem key={m} value={m}>
+            {FAIL_LABEL[m]}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+function CompanyCard({
+  company,
+  index,
+  config,
+  onChange,
+  onRename,
+  onRemove,
+}: {
+  company: CompanyInput;
+  index: number;
+  config: SimConfig;
+  onChange: (next: CompanyInput) => void;
+  onRename: (to: string) => void;
+  onRemove: () => void;
+}) {
+  const exp = expectedFor(config, company.name);
+  const setTuple = <K extends "readings" | "retries" | "refreshed">(key: K, i: number, v: CompanyInput[K][number]) => {
+    const next = [...company[key]] as CompanyInput[K];
+    next[i] = v;
+    onChange({ ...company, [key]: next });
+  };
+  return (
+    <div className="space-y-2 rounded-md border bg-card p-3">
+      <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2">
+        <span className="font-mono text-xs text-muted-foreground">{index + 1}.</span>
+        <CompanyNameField
+          name={company.name}
+          taken={(n) => config.companies.some((c) => c.name === n)}
+          onRename={onRename}
+        />
+        <Button variant="ghost" size="icon" className="h-8 w-8" aria-label={`Remove company ${company.name}`} onClick={onRemove}>
+          <Trash2 />
+        </Button>
+      </div>
+      <p className="text-[11px] text-muted-foreground">
+        {company.name === TARGET_COMPANY ? "Rule B applies. " : "No alerts for this company. "}
+        {exp === null ? (
+          <span className="font-medium text-warn">No expected price → UNMATCHED_COMPANY</span>
+        ) : (
+          <>Expected {fmtMoney(exp)}</>
+        )}
+      </p>
+      <div className="grid grid-cols-[minmax(0,1fr)_130px] items-center gap-2">
+        <Label htmlFor={`search-${company.id}`} className="text-xs">
+          Select + Search (EX-03)
+        </Label>
+        <FailSelect
+          id={`search-${company.id}`}
+          label={`Search for ${company.name}`}
+          value={company.search}
+          onChange={(search) => onChange({ ...company, search })}
+        />
+      </div>
+      <div className="grid grid-cols-3 gap-2">
+        {company.readings.map((raw, i) => {
+          const valid = parsePrice(raw) !== null;
+          const retry = company.retries[i] ?? "";
+          return (
+            <div key={i} className="space-y-1">
+              <Label htmlFor={`r-${company.id}-${i}`} className="text-xs">
+                Reading {i + 1}
+              </Label>
+              <Input
+                id={`r-${company.id}-${i}`}
+                value={raw}
+                placeholder="blank"
+                onChange={(ev) => setTuple("readings", i, ev.target.value)}
+                className={cn("h-8 font-mono text-xs", !valid && "border-no")}
+              />
+              <Input
+                aria-label={`Retry value ${i + 1} for ${company.name}`}
+                value={retry}
+                placeholder="retry value"
+                onChange={(ev) => setTuple("retries", i, ev.target.value)}
+                className={cn("h-8 font-mono text-xs", valid && "opacity-50", !valid && parsePrice(retry) === null && "border-no")}
+              />
+              <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                <input
+                  type="checkbox"
+                  className="size-3.5 accent-current"
+                  disabled={i === 0}
+                  checked={i === 0 || (company.refreshed[i] ?? true)}
+                  onChange={(ev) => setTuple("refreshed", i, ev.target.checked)}
+                />
+                {i === 0 ? "Refreshed (always)" : "Page refreshed"}
+              </label>
+            </div>
+          );
+        })}
+      </div>
+    </div>
   );
 }
 
 export function InputsPanel({ config, onChange }: { config: SimConfig; onChange: (next: SimConfig) => void }) {
-  const [newCompany, setNewCompany] = useState("");
-  const expected = expectedPrice(config);
+  const [newName, setNewName] = useState("");
   const problem = configProblem(config);
-  const hasRule = config.rules.some((r) => r.company === config.company);
-  const withoutRule = config.companies.filter((c) => !config.rules.some((r) => r.company === c));
+  const names = config.companies.map((c) => c.name);
+  const withoutRule = names.filter((c) => !config.rules.some((r) => r.company === c));
 
-  const addCompany = () => {
-    const name = newCompany.trim();
-    if (name === "" || config.companies.includes(name)) return;
-    onChange({ ...config, companies: [...config.companies, name], company: name });
-    setNewCompany("");
-  };
+  const setCompany = (id: string, next: CompanyInput) =>
+    onChange({ ...config, companies: config.companies.map((c) => (c.id === id ? next : c)) });
   const renameCompany = (from: string, to: string) =>
     onChange({
       ...config,
-      companies: config.companies.map((c) => (c === from ? to : c)),
-      company: config.company === from ? to : config.company,
+      companies: config.companies.map((c) => (c.name === from ? { ...c, name: to } : c)),
       rules: config.rules.map((r) => (r.company === from ? { ...r, company: to } : r)),
     });
-  const removeCompany = (name: string) => {
-    const companies = config.companies.filter((c) => c !== name);
-    onChange({
-      ...config,
-      companies,
-      company: config.company === name ? (companies[0] ?? "") : config.company,
-    });
+  const addCompany = () => {
+    const name = newName.trim();
+    if (name === "" || names.includes(name)) return;
+    onChange({ ...config, companies: [...config.companies, newCompany(name)] });
+    setNewName("");
   };
 
   return (
     <div className="space-y-6">
       <p className="rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
-        Changing any input restarts the run from Reading 1.
+        Changing any input restarts the run from the beginning.
       </p>
 
-      <Section
-        title="Startup configuration"
-        hint="Checked once, before Reading 1. Any failure stops the run with a Business Exception."
-      >
-        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-md border bg-card px-3 py-2.5">
-          <div className="min-w-0">
-            <Label htmlFor="config-exists" className="text-sm">
-              Config file exists
-            </Label>
-            <p className="text-xs text-muted-foreground">
-              Simulated — no real file is checked. Turn off to test a missing config.
-            </p>
-          </div>
-          <Switch
-            id="config-exists"
-            checked={config.configExists}
-            onCheckedChange={(configExists) => onChange({ ...config, configExists })}
-          />
-        </div>
-        <div className="space-y-1">
-          <Label htmlFor="threshold" className="text-xs">
-            Alert threshold ($)
-          </Label>
-          <Input
+      <Section title="Config file (EX-07)" hint="Checked once, before the browser opens. Any problem stops the run.">
+        <SwitchRow
+          id="config-exists"
+          label="Config file exists"
+          hint="Simulated — no real file is checked."
+          checked={config.configExists}
+          onChange={(configExists) => onChange({ ...config, configExists })}
+        />
+        <div className="grid grid-cols-2 gap-2">
+          <TextField
             id="threshold"
+            label="Alert threshold ($)"
             value={config.threshold}
-            inputMode="decimal"
-            placeholder="blank"
-            onChange={(ev) => onChange({ ...config, threshold: ev.target.value })}
-            className={cn("h-9 font-mono", parsePrice(config.threshold) === null && "border-no")}
+            valid={parsePrice(config.threshold) !== null}
+            onChange={(threshold) => onChange({ ...config, threshold })}
           />
-          <p className="text-xs text-muted-foreground">
-            Must be a number above zero. Try blank, 0 or text to test an invalid threshold.
-          </p>
+          <TextField
+            id="interval"
+            label="Interval (seconds)"
+            value={config.intervalSec}
+            valid={parsePrice(config.intervalSec) !== null}
+            onChange={(intervalSec) => onChange({ ...config, intervalSec })}
+          />
+          <TextField
+            id="retries"
+            label="Retries (0–5)"
+            value={config.retries}
+            valid={/^\s*[0-5]\s*$/.test(config.retries)}
+            onChange={(retries) => onChange({ ...config, retries })}
+          />
+          <TextField
+            id="output"
+            label="Output path"
+            value={config.outputPath}
+            valid={/(^|\/)results\.xlsx$/i.test(config.outputPath.trim())}
+            onChange={(outputPath) => onChange({ ...config, outputPath })}
+          />
         </div>
+        <p className="text-xs text-muted-foreground">
+          The simulator never really waits; the interval only moves the CapturedAt clock.
+        </p>
         <p
           data-testid="config-status"
           className={cn(
@@ -169,145 +306,18 @@ export function InputsPanel({ config, onChange }: { config: SimConfig; onChange:
             problem === null ? "border-yes/40 bg-yes-soft text-yes" : "border-no/40 bg-no-soft text-no",
           )}
         >
-          {problem === null ? "Configuration will pass startup validation." : `Will fail at startup: ${problem}.`}
+          {problem === null ? "Config will pass the startup check." : `EX-07 at startup: ${problem}.`}
         </p>
       </Section>
 
-      <Section title="Company" hint={`Rule B only matches the exact name "${TARGET_COMPANY}".`}>
-        <Label htmlFor="company" className="sr-only">
-          Company
-        </Label>
-        <Select value={config.company} onValueChange={(company) => onChange({ ...config, company })}>
-          <SelectTrigger id="company" aria-label="Company">
-            <SelectValue placeholder="Choose a company" />
-          </SelectTrigger>
-          <SelectContent>
-            {config.companies.map((c) => (
-              <SelectItem key={c} value={c}>
-                {c}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <details className="rounded-md border bg-card px-3 py-2">
-          <summary className="cursor-pointer text-xs font-medium text-muted-foreground">
-            Add or edit company names
-          </summary>
-          <div className="mt-2 space-y-2">
-            {config.companies.map((c) => (
-              <div key={c} className="grid grid-cols-[minmax(0,1fr)_auto] gap-2">
-                <CompanyNameField
-                  name={c}
-                  taken={(n) => config.companies.includes(n)}
-                  onRename={(to) => renameCompany(c, to)}
-                />
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="h-8 w-8"
-                  aria-label={`Remove company ${c}`}
-                  disabled={config.companies.length <= 1}
-                  onClick={() => removeCompany(c)}
-                >
-                  <Trash2 />
-                </Button>
-              </div>
-            ))}
-            <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2">
-              <Input
-                value={newCompany}
-                placeholder="New company name"
-                aria-label="New company name"
-                onChange={(ev) => setNewCompany(ev.target.value)}
-                onKeyDown={(ev) => {
-                  if (ev.key === "Enter") addCompany();
-                }}
-                className="h-8 text-sm"
-              />
-              <Button variant="secondary" size="sm" className="h-8" onClick={addCompany}>
-                <Plus /> Add
-              </Button>
-            </div>
-          </div>
-        </details>
-      </Section>
-
       <Section
-        title="Price readings"
-        hint="A valid price is a number above zero. If the first value is invalid, the reading is retried once with the retry value; a valid first value ignores it."
-      >
-        <div className="grid grid-cols-3 gap-2">
-          {config.readings.map((raw, i) => {
-            const valid = parsePrice(raw) !== null;
-            return (
-              <div key={i} className="space-y-1">
-                <Label htmlFor={`reading-${i + 1}`} className="text-xs">
-                  Reading {i + 1}
-                </Label>
-                <Input
-                  id={`reading-${i + 1}`}
-                  value={raw}
-                  inputMode="decimal"
-                  placeholder="blank"
-                  onChange={(ev) => {
-                    const readings: [string, string, string] = [...config.readings];
-                    readings[i] = ev.target.value;
-                    onChange({ ...config, readings });
-                  }}
-                  className={cn("h-9 font-mono", !valid && "border-no")}
-                />
-                <p className={cn("text-[11px] font-medium", valid ? "text-yes" : "text-no")}>
-                  {valid ? "Valid" : "Invalid"}
-                </p>
-                <Label htmlFor={`retry-${i + 1}`} className="text-xs text-muted-foreground">
-                  Retry value {i + 1}
-                </Label>
-                <Input
-                  id={`retry-${i + 1}`}
-                  value={config.retries[i] ?? ""}
-                  inputMode="decimal"
-                  placeholder="blank"
-                  onChange={(ev) => {
-                    const retries: [string, string, string] = [...config.retries];
-                    retries[i] = ev.target.value;
-                    onChange({ ...config, retries });
-                  }}
-                  className={cn(
-                    "h-9 font-mono",
-                    valid && "opacity-60",
-                    !valid && parsePrice(config.retries[i] ?? "") === null && "border-no",
-                  )}
-                />
-                <p
-                  className={cn(
-                    "text-[11px] font-medium",
-                    valid
-                      ? "text-muted-foreground"
-                      : parsePrice(config.retries[i] ?? "") !== null
-                        ? "text-yes"
-                        : "text-no",
-                  )}
-                >
-                  {valid
-                    ? "Ignored"
-                    : parsePrice(config.retries[i] ?? "") !== null
-                      ? "Retry valid"
-                      : "Retry invalid → stop"}
-                </p>
-              </div>
-            );
-          })}
-        </div>
-      </Section>
-
-      <Section
-        title="Expected price rules (Rule C)"
-        hint="Remove a company's rule to test UNMATCHED_COMPANY. An expected price that is blank, text or not above zero fails startup validation."
+        title="Expected prices in the config file (Rule C)"
+        hint="A dropdown company with no row here ends in UNMATCHED_COMPANY (EX-06). An invalid price fails the config check."
       >
         <div className="space-y-2">
           {config.rules.length === 0 && (
             <p className="rounded-md border border-dashed px-3 py-2 text-xs text-muted-foreground">
-              No rules. Every company ends in UNMATCHED_COMPANY.
+              No expected prices. Every company ends in UNMATCHED_COMPANY.
             </p>
           )}
           {config.rules.map((rule) => (
@@ -315,22 +325,15 @@ export function InputsPanel({ config, onChange }: { config: SimConfig; onChange:
               <Select
                 value={rule.company}
                 onValueChange={(company) =>
-                  onChange({
-                    ...config,
-                    rules: config.rules.map((r) => (r.id === rule.id ? { ...r, company } : r)),
-                  })
+                  onChange({ ...config, rules: config.rules.map((r) => (r.id === rule.id ? { ...r, company } : r)) })
                 }
               >
                 <SelectTrigger className="h-9" aria-label="Rule company">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {[...new Set([rule.company, ...config.companies])].map((c) => (
-                    <SelectItem
-                      key={c}
-                      value={c}
-                      disabled={c !== rule.company && config.rules.some((r) => r.company === c)}
-                    >
+                  {[...new Set([rule.company, ...names])].map((c) => (
+                    <SelectItem key={c} value={c} disabled={c !== rule.company && config.rules.some((r) => r.company === c)}>
                       {c}
                     </SelectItem>
                   ))}
@@ -343,9 +346,7 @@ export function InputsPanel({ config, onChange }: { config: SimConfig; onChange:
                 onChange={(ev) =>
                   onChange({
                     ...config,
-                    rules: config.rules.map((r) =>
-                      r.id === rule.id ? { ...r, expected: ev.target.value } : r,
-                    ),
+                    rules: config.rules.map((r) => (r.id === rule.id ? { ...r, expected: ev.target.value } : r)),
                   })
                 }
                 className={cn("h-9 font-mono", parsePrice(rule.expected) === null && "border-no")}
@@ -354,74 +355,125 @@ export function InputsPanel({ config, onChange }: { config: SimConfig; onChange:
                 variant="ghost"
                 size="icon"
                 className="h-9 w-9"
-                aria-label={`Remove rule for ${rule.company}`}
+                aria-label={`Remove expected price for ${rule.company}`}
                 onClick={() => onChange({ ...config, rules: config.rules.filter((r) => r.id !== rule.id) })}
               >
                 <Trash2 />
               </Button>
             </div>
           ))}
-          <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
-            <p className="min-w-0 text-xs text-muted-foreground">
-              {config.company}:{" "}
-              <span className={cn("font-medium", expected === null ? "text-no" : "text-foreground")}>
-                {expected !== null
-                  ? `expected ${fmtMoney(expected)}`
-                  : hasRule
-                    ? "invalid expected price → Business Exception"
-                    : "no rule → UNMATCHED_COMPANY"}
-              </span>
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={withoutRule.length === 0}
+            onClick={() => {
+              const company = withoutRule[0];
+              if (!company) return;
+              onChange({ ...config, rules: [...config.rules, { id: `rule-${Date.now()}`, company, expected: "60" }] });
+            }}
+          >
+            <Plus /> Add expected price
+          </Button>
+        </div>
+      </Section>
+
+      <Section title="Web page (EX-01, EX-02)">
+        <div className="grid grid-cols-[minmax(0,1fr)_130px] items-center gap-2 rounded-md border bg-card px-3 py-2.5">
+          <div className="min-w-0">
+            <Label htmlFor="page-mode" className="text-sm">
+              Page loads and updates
+            </Label>
+            <p className="text-xs text-muted-foreground">"Fails once" works on the retry if retries is 1 or more.</p>
+          </div>
+          <FailSelect id="page-mode" label="Page loads" value={config.page} onChange={(page) => onChange({ ...config, page })} />
+        </div>
+        <SwitchRow
+          id="dropdown-found"
+          label="Dropdown found"
+          hint="Turn off to simulate the page changing."
+          checked={config.dropdownFound}
+          onChange={(dropdownFound) => onChange({ ...config, dropdownFound })}
+        />
+      </Section>
+
+      <Section
+        title="Companies in the dropdown"
+        hint={`Read in this order, 3 readings each. Rule B only matches the exact name "${TARGET_COMPANY}". The retry value is read on every retry of an invalid reading.`}
+      >
+        <div className="space-y-2">
+          {config.companies.length === 0 && (
+            <p className="rounded-md border border-dashed px-3 py-2 text-xs text-muted-foreground">
+              Only the placeholder is left, so the run stops with EX-02.
             </p>
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={withoutRule.length === 0}
-              onClick={() => {
-                const company = withoutRule.includes(config.company) ? config.company : withoutRule[0];
-                if (!company) return;
-                onChange({
-                  ...config,
-                  rules: [...config.rules, { id: `rule-${Date.now()}`, company, expected: "75" }],
-                });
+          )}
+          {config.companies.map((c, i) => (
+            <CompanyCard
+              key={c.id}
+              company={c}
+              index={i}
+              config={config}
+              onChange={(next) => setCompany(c.id, next)}
+              onRename={(to) => renameCompany(c.name, to)}
+              onRemove={() => onChange({ ...config, companies: config.companies.filter((x) => x.id !== c.id) })}
+            />
+          ))}
+          <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2">
+            <Input
+              value={newName}
+              placeholder="New company name"
+              aria-label="New company name"
+              onChange={(ev) => setNewName(ev.target.value)}
+              onKeyDown={(ev) => {
+                if (ev.key === "Enter") addCompany();
               }}
-            >
-              <Plus /> Add rule
+              className="h-8 text-sm"
+            />
+            <Button variant="secondary" size="sm" className="h-8" onClick={addCompany}>
+              <Plus /> Add
             </Button>
           </div>
         </div>
       </Section>
 
-      <Section title="Settings">
-        <div className="grid grid-cols-2 gap-3">
-          <div className="space-y-1">
-            <Label htmlFor="interval" className="text-xs">
-              Interval (seconds)
-            </Label>
-            <NumberField
-              id="interval"
-              value={config.intervalSec}
-              min={1}
-              step="1"
-              onCommit={(intervalSec) => onChange({ ...config, intervalSec })}
-            />
-          </div>
-        </div>
-        <p className="text-xs text-muted-foreground">
-          The interval is shown for reference only — the simulator never waits between readings.
-        </p>
-        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-md border bg-card px-3 py-2.5">
+      <Section title="Run events">
+        <SwitchRow
+          id="file-locked"
+          label="results.xlsx open in Excel (EX-08)"
+          hint="Saving fails; rows go to the backup file."
+          checked={config.fileLocked}
+          onChange={(fileLocked) => onChange({ ...config, fileLocked })}
+        />
+        <div className="grid grid-cols-[minmax(0,1fr)_130px] items-center gap-2 rounded-md border bg-card px-3 py-2.5">
           <div className="min-w-0">
-            <Label htmlFor="already-sent" className="text-sm">
-              Simulate alert already sent
+            <Label htmlFor="unexpected" className="text-sm">
+              Unexpected error (EX-09)
             </Label>
-            <p className="text-xs text-muted-foreground">Run-level AlertSent starts as Yes.</p>
+            <p className="text-xs text-muted-foreground">Happens while selecting that company.</p>
           </div>
-          <Switch
-            id="already-sent"
-            checked={config.initialAlertSent}
-            onCheckedChange={(initialAlertSent) => onChange({ ...config, initialAlertSent })}
-          />
+          <Select
+            value={String(config.unexpectedAt)}
+            onValueChange={(v) => onChange({ ...config, unexpectedAt: Number(v) })}
+          >
+            <SelectTrigger id="unexpected" className="h-8 text-xs" aria-label="Unexpected error at">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="0">Never</SelectItem>
+              {config.companies.map((c, i) => (
+                <SelectItem key={c.id} value={String(i + 1)}>
+                  Company {i + 1}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
+        <SwitchRow
+          id="already-sent"
+          label="Alert already sent"
+          hint="Run-level AlertSent starts as Yes."
+          checked={config.initialAlertSent}
+          onChange={(initialAlertSent) => onChange({ ...config, initialAlertSent })}
+        />
       </Section>
     </div>
   );

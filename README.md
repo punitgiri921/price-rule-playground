@@ -1,8 +1,11 @@
 # Price Rule Playground
 
-An interactive teaching simulator for Step 7 of a stock-price RPA workflow (Rule B / C).
-Step through an animated flowchart that validates three price readings, retries once,
-sends at most one alert and reaches a simulated BUY, SELL or HOLD label.
+An interactive teaching simulator for a stock-price RPA bot, Steps 1 to 10. Step through an
+animated flowchart that checks the config file, opens the page, reads the company dropdown, takes
+three readings per company, applies Rule B (one alert for Exenon UI Pharma below the threshold) and
+Rule C (BUY, SELL or HOLD from the Reading 3 price), writes one row per reading to the results sheet
+and prints a summary. Exceptions EX-01 to EX-10 show the moment they happen, and each has a scenario
+button.
 
 Simulation only, not financial advice. Everything runs in the browser.
 

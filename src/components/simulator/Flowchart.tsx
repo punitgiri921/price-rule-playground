@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef } from "react";
 
 import { cn } from "@/lib/utils";
-import type { SimState } from "@/lib/simulator/engine";
+import { thresholdOf, type SimConfig, type SimState } from "@/lib/simulator/engine";
 
-import { FLOW_EDGES, FLOW_H, FLOW_W, LOOP_Y, buildNodes, edgePath, type FlowEdge, type FlowNode } from "./flow-layout";
+import { FLOW_EDGES, FLOW_H, FLOW_W, SECTION_LABELS, buildNodes, edgePath, type FlowEdge, type FlowNode } from "./flow-layout";
 
 type NodeStatus = "idle" | "visited" | "active";
 
@@ -70,8 +70,14 @@ function EdgeLabel({ edge, lit }: { edge: FlowEdge; lit: boolean }) {
   );
 }
 
-export function Flowchart({ state, threshold }: { state: SimState; threshold: number | null }) {
-  const nodes = useMemo(() => buildNodes(state.reading, threshold), [state.reading, threshold]);
+export function Flowchart({ state, config }: { state: SimState; config: SimConfig }) {
+  const threshold = thresholdOf(config);
+  const companyNo = state.companyIndex + 1;
+  const companyTotal = state.dropdown?.length ?? config.companies.length;
+  const nodes = useMemo(
+    () => buildNodes({ companyNo, companyTotal, reading: state.reading, threshold }),
+    [companyNo, companyTotal, state.reading, threshold],
+  );
   const visitedNodes = useMemo(() => new Set(state.visitedNodes), [state.visitedNodes]);
   const visitedEdges = useMemo(() => new Set(state.visitedEdges), [state.visitedEdges]);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -111,9 +117,9 @@ export function Flowchart({ state, threshold }: { state: SimState; threshold: nu
       <svg
         ref={svgRef}
         viewBox={`0 0 ${FLOW_W} ${FLOW_H}`}
-        className="mx-auto block w-full max-w-[860px] min-w-[620px] font-sans"
+        className="mx-auto block w-full max-w-[900px] min-w-[660px] font-sans"
         role="img"
-        aria-label="Flowchart of startup configuration validation, the reading loop with one retry, Rule B and Rule C, with the active step highlighted"
+        aria-label="Flowchart of the whole price bot: config check, opening the page, the company loop with three readings, Rule B, Rule C, saving to Excel and the finish, with exceptions EX-01 to EX-10 and the active step highlighted"
       >
         <defs>
           {(["neutral", "yes", "no", "active"] as const).map((tone) => (
@@ -140,28 +146,11 @@ export function Flowchart({ state, threshold }: { state: SimState; threshold: nu
           ))}
         </defs>
 
-        {(
-          [
-            ["1 · STARTUP — VALIDATE CONFIGURATION", 24],
-            ["2 · READING LOOP — VALIDATE, RETRY ONCE, RULE B", LOOP_Y + 6],
-          ] as const
-        ).map(([label, y]) => (
-          <text key={label} x={24} y={y} className="fill-muted-foreground font-mono text-[11px] font-semibold tracking-wide">
-            {label}
+        {SECTION_LABELS.map((l) => (
+          <text key={l.text} x={l.x} y={l.y} className="fill-muted-foreground font-mono text-[11px] font-semibold tracking-wide">
+            {l.text}
           </text>
         ))}
-        <text x={560} y={LOOP_Y + 800} className="fill-muted-foreground font-mono text-[11px] font-semibold tracking-wide">
-          3 · AFTER READING 3 — RULE C
-        </text>
-        <text
-          x={32}
-          y={LOOP_Y + 560}
-          className="fill-muted-foreground text-[11px]"
-          transform={`rotate(-90 32 ${LOOP_Y + 560})`}
-          textAnchor="middle"
-        >
-          loop back for the next reading
-        </text>
 
         {edges.map((edge) => {
           const active = edge.id === state.lastEdge;

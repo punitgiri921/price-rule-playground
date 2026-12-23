@@ -1,9 +1,14 @@
 import { fmtMoney, type NodeId } from "@/lib/simulator/engine";
 
-/** Height of the startup (configuration validation) section above the reading loop. */
-export const LOOP_Y = 500;
-export const FLOW_W = 820;
-export const FLOW_H = 1165 + LOOP_Y;
+/** Top of section 2 (open the page and read the dropdown). */
+export const PAGE_Y = 500;
+/** Top of section 3 (the company loop, readings, rules, saving and finish). */
+export const LOOP_Y = 970;
+export const FLOW_W = 920;
+export const FLOW_H = LOOP_Y + 2300;
+
+const CLOSE_Y = LOOP_Y + 2170;
+const END_Y = LOOP_Y + 2260;
 
 export interface FlowNode {
   id: NodeId;
@@ -25,151 +30,242 @@ export interface FlowEdge {
   ly: number;
 }
 
-export function buildNodes(reading: number, threshold: number | null): FlowNode[] {
-  const current = Math.max(reading, 1);
-  const nextReading = Math.min(current + 1, 3);
-  const startup: FlowNode[] = [
-    { id: "begin", shape: "pill", cx: 410, cy: 40, w: 220, h: 44, lines: ["Program start"] },
+export interface FlowContext {
+  companyNo: number;
+  companyTotal: number;
+  reading: number;
+  threshold: number | null;
+}
+
+type N = Omit<FlowNode, "cy"> & { cy: number };
+
+const shift = (nodes: N[], dy: number): FlowNode[] => nodes.map((n) => ({ ...n, cy: n.cy + dy }));
+
+export function buildNodes(ctx: FlowContext): FlowNode[] {
+  const companyNo = Math.max(ctx.companyNo, 1);
+  const total = Math.max(ctx.companyTotal, 1);
+  const reading = Math.min(Math.max(ctx.reading, 1), 3);
+
+  const startup: N[] = [
+    { id: "begin", shape: "pill", cx: 450, cy: 40, w: 220, h: 44, lines: ["Program start"] },
+    { id: "cfgExists", shape: "diamond", cx: 450, cy: 130, w: 260, h: 84, lines: ["Config file exists", "and is readable?"] },
     {
-      id: "cfgExists",
+      id: "settingsValid",
       shape: "diamond",
-      cx: 410,
-      cy: 130,
-      w: 260,
-      h: 84,
-      lines: ["Config file exists", "and is readable?"],
+      cx: 450,
+      cy: 250,
+      w: 300,
+      h: 104,
+      lines: ["Interval, retries,", "threshold and output", "path valid?"],
     },
-    { id: "thrValid", shape: "diamond", cx: 410, cy: 245, w: 230, h: 84, lines: ["Threshold price", "valid?"] },
-    {
-      id: "rulesValid",
-      shape: "diamond",
-      cx: 410,
-      cy: 360,
-      w: 260,
-      h: 90,
-      lines: ["Expected prices", "and rules valid?"],
-    },
-    {
-      id: "cfgOk",
-      shape: "rect",
-      cx: 410,
-      cy: 460,
-      w: 240,
-      h: 44,
-      lines: ["Config validation passed"],
-      tone: "pass",
-    },
+    { id: "pricesValid", shape: "diamond", cx: 450, cy: 375, w: 280, h: 90, lines: ["Expected prices", "in config valid?"] },
+    { id: "cfgOk", shape: "rect", cx: 450, cy: 465, w: 240, h: 44, lines: ["Config check passed"], tone: "pass" },
     {
       id: "cfgError",
       shape: "outcome",
-      cx: 690,
-      cy: 245,
+      cx: 750,
+      cy: 250,
       w: 190,
       h: 60,
-      lines: ["BUSINESS EXCEPTION", "Invalid configuration"],
+      lines: ["EX-07 · BAD CONFIG", "Stop, exit code 1"],
       tone: "fail",
     },
   ];
-  const loop: FlowNode[] = [
-    { id: "start", shape: "pill", cx: 410, cy: 40, w: 220, h: 44, lines: [`Start Reading ${current}`] },
-    { id: "valid", shape: "diamond", cx: 410, cy: 135, w: 220, h: 84, lines: ["Price valid?", "(attempt 1)"] },
+
+  const page: N[] = [
+    { id: "openPage", shape: "rect", cx: 450, cy: 40, w: 260, h: 48, lines: ["Open browser and page", "(Step 3)"] },
+    {
+      id: "pageOk",
+      shape: "diamond",
+      cx: 450,
+      cy: 150,
+      w: 280,
+      h: 96,
+      lines: ["Page loaded and", "Last Updated changing?"],
+    },
+    { id: "pageRetry", shape: "diamond", cx: 750, cy: 150, w: 170, h: 80, lines: ["Retries left?"] },
+    {
+      id: "pageFail",
+      shape: "outcome",
+      cx: 750,
+      cy: 265,
+      w: 200,
+      h: 60,
+      lines: ["EX-01 · PAGE DOWN", "Screenshot, stop"],
+      tone: "fail",
+    },
+    { id: "readDropdown", shape: "rect", cx: 450, cy: 265, w: 260, h: 48, lines: ["Read dropdown options", "(skip placeholder)"] },
+    { id: "hasCompanies", shape: "diamond", cx: 450, cy: 370, w: 250, h: 84, lines: ["At least 1", "company found?"] },
+    {
+      id: "ddFail",
+      shape: "outcome",
+      cx: 750,
+      cy: 370,
+      w: 200,
+      h: 60,
+      lines: ["EX-02 · NO DROPDOWN", "Screenshot, stop"],
+      tone: "fail",
+    },
+  ];
+
+  const loop: N[] = [
+    {
+      id: "companyStart",
+      shape: "pill",
+      cx: 450,
+      cy: 40,
+      w: 320,
+      h: 44,
+      lines: [`Company ${companyNo} of ${total}: select + Search`],
+    },
+    {
+      id: "unexpected",
+      shape: "outcome",
+      cx: 760,
+      cy: 40,
+      w: 180,
+      h: 60,
+      lines: ["EX-09 · UNEXPECTED", "Screenshot, log"],
+      tone: "fail",
+    },
+    { id: "nameShown", shape: "diamond", cx: 450, cy: 140, w: 270, h: 90, lines: ["Company name shown", "within 10 s?"] },
+    { id: "nameRetry", shape: "diamond", cx: 190, cy: 140, w: 170, h: 80, lines: ["Retries left?"] },
+    {
+      id: "companyFailed",
+      shape: "rect",
+      cx: 190,
+      cy: 245,
+      w: 210,
+      h: 56,
+      lines: ["EX-03 · Company FAILED", "write row, next company"],
+    },
+    {
+      id: "readingStart",
+      shape: "pill",
+      cx: 450,
+      cy: 330,
+      w: 300,
+      h: 44,
+      lines: [`Reading ${reading} of 3: price + Last Updated`],
+    },
+    { id: "priceValid", shape: "diamond", cx: 450, cy: 430, w: 220, h: 84, lines: ["Price valid?"] },
+    { id: "priceRetry", shape: "diamond", cx: 730, cy: 430, w: 170, h: 80, lines: ["Retries left?"] },
     {
       id: "priceError",
       shape: "rect",
-      cx: 140,
-      cy: 135,
-      w: 200,
-      h: 68,
-      lines: ["Log PRICE_ERROR", "Attempt 1 failed", "Retry once (attempt 2)"],
+      cx: 730,
+      cy: 540,
+      w: 210,
+      h: 56,
+      lines: ["EX-04 · PRICE_ERROR", "no alert, no decision"],
     },
-    { id: "retryValid", shape: "diamond", cx: 140, cy: 240, w: 200, h: 84, lines: ["Retry valid?"] },
     {
-      id: "readExc",
-      shape: "outcome",
-      cx: 140,
-      cy: 350,
-      w: 200,
-      h: 60,
-      lines: ["BUSINESS EXCEPTION", "Invalid after 1 retry"],
-      tone: "fail",
+      id: "lutChanged",
+      shape: "diamond",
+      cx: 450,
+      cy: 560,
+      w: 270,
+      h: 96,
+      lines: ["Last Updated changed", "since last reading?"],
     },
-    { id: "update", shape: "rect", cx: 410, cy: 240, w: 230, h: 48, lines: ["Update latest_valid_price"] },
+    { id: "stale", shape: "rect", cx: 170, cy: 560, w: 190, h: 56, lines: ["EX-05 · STALE", "log WARNING"] },
     {
       id: "ruleB",
       shape: "diamond",
-      cx: 410,
-      cy: 350,
-      w: 280,
+      cx: 450,
+      cy: 690,
+      w: 290,
       h: 110,
-      lines: [
-        "Company is",
-        "Exenon UI Pharma AND",
-        threshold === null ? "price < threshold?" : `price < ${fmtMoney(threshold)}?`,
-      ],
+      lines: ["Company is", "Exenon UI Pharma AND", ctx.threshold === null ? "price < threshold?" : `price < ${fmtMoney(ctx.threshold)}?`],
     },
-    { id: "skipAlert", shape: "rect", cx: 690, cy: 350, w: 150, h: 48, lines: ["Skip alert"] },
+    { id: "skipAlert", shape: "rect", cx: 720, cy: 690, w: 150, h: 48, lines: ["Skip alert"] },
     {
       id: "alertSent",
       shape: "diamond",
-      cx: 410,
-      cy: 490,
-      w: 250,
+      cx: 450,
+      cy: 820,
+      w: 270,
       h: 96,
-      lines: ["Run-level AlertSent", "already Yes?"],
+      lines: ["Already alerted", "this run?"],
     },
-    { id: "skipDup", shape: "rect", cx: 690, cy: 490, w: 150, h: 48, lines: ["Skip duplicate", "alert"] },
+    { id: "skipDup", shape: "rect", cx: 720, cy: 820, w: 170, h: 56, lines: ["EX-10 · Skip", "repeat alert"] },
     {
       id: "notify",
       shape: "rect",
-      cx: 410,
-      cy: 605,
-      w: 250,
+      cx: 450,
+      cy: 935,
+      w: 260,
       h: 56,
-      lines: ["Notify user once (simulated)", "Set run-level AlertSent = Yes"],
+      lines: ["Notify user once (simulated)", "Set AlertSent = Yes"],
     },
-    { id: "isR3", shape: "diamond", cx: 410, cy: 725, w: 220, h: 84, lines: ["Is this Reading 3?"] },
-    {
-      id: "next",
-      shape: "rect",
-      cx: 152,
-      cy: 725,
-      w: 166,
-      h: 48,
-      lines: ["Next reading", `(Reading ${nextReading})`],
-    },
+    { id: "isR3", shape: "diamond", cx: 450, cy: 1050, w: 220, h: 84, lines: ["Is this Reading 3?"] },
+    { id: "r3Ok", shape: "diamond", cx: 450, cy: 1165, w: 250, h: 90, lines: ["Reading 3", "status OK?"] },
+    { id: "noDecision", shape: "outcome", cx: 190, cy: 1165, w: 170, h: 44, lines: ["NO_DECISION"] },
     {
       id: "ruleExists",
       shape: "diamond",
-      cx: 410,
-      cy: 845,
-      w: 250,
+      cx: 450,
+      cy: 1285,
+      w: 280,
       h: 96,
-      lines: ["Expected price", "exists in rules?"],
+      lines: ["Company has expected", "price in config?"],
     },
-    {
-      id: "noRule",
-      shape: "outcome",
-      cx: 675,
-      cy: 845,
-      w: 190,
-      h: 44,
-      lines: ["UNMATCHED_COMPANY"],
-    },
+    { id: "noRule", shape: "outcome", cx: 740, cy: 1285, w: 200, h: 60, lines: ["EX-06", "UNMATCHED_COMPANY"] },
     {
       id: "compare",
       shape: "rect",
-      cx: 410,
-      cy: 960,
+      cx: 450,
+      cy: 1395,
       w: 260,
       h: 56,
-      lines: ["Compare latest valid price", "with expected price"],
+      lines: ["Compare Reading 3 price", "with expected price"],
     },
-    { id: "buy", shape: "outcome", cx: 230, cy: 1050, w: 120, h: 44, lines: ["BUY"] },
-    { id: "hold", shape: "outcome", cx: 410, cy: 1050, w: 120, h: 44, lines: ["HOLD"] },
-    { id: "sell", shape: "outcome", cx: 590, cy: 1050, w: 120, h: 44, lines: ["SELL"] },
-    { id: "end", shape: "pill", cx: 410, cy: 1125, w: 220, h: 44, lines: ["End · show result"] },
+    { id: "buy", shape: "outcome", cx: 270, cy: 1485, w: 120, h: 44, lines: ["BUY"] },
+    { id: "hold", shape: "outcome", cx: 450, cy: 1485, w: 120, h: 44, lines: ["HOLD"] },
+    { id: "sell", shape: "outcome", cx: 630, cy: 1485, w: 120, h: 44, lines: ["SELL"] },
+    {
+      id: "writeRow",
+      shape: "rect",
+      cx: 450,
+      cy: 1580,
+      w: 280,
+      h: 56,
+      lines: ["Append row to results.xlsx", "and save (Step 8)"],
+    },
+    { id: "saved", shape: "diamond", cx: 450, cy: 1690, w: 220, h: 84, lines: ["File saved?"] },
+    {
+      id: "backup",
+      shape: "rect",
+      cx: 740,
+      cy: 1690,
+      w: 230,
+      h: 56,
+      lines: ["EX-08 · retry 3× 5 s, then", "save results_backup"],
+    },
+    {
+      id: "moreReadings",
+      shape: "diamond",
+      cx: 450,
+      cy: 1820,
+      w: 270,
+      h: 90,
+      lines: ["More readings for", "this company?"],
+    },
+    { id: "moreCompanies", shape: "diamond", cx: 450, cy: 1960, w: 240, h: 90, lines: ["More companies?"] },
+    {
+      id: "summary",
+      shape: "rect",
+      cx: 450,
+      cy: 2075,
+      w: 290,
+      h: 56,
+      lines: ["Print summary: rows, alerts,", "decisions (Step 10)"],
+    },
+    { id: "close", shape: "rect", cx: 450, cy: 2170, w: 260, h: 48, lines: ["Close browser (finally)"] },
+    { id: "end", shape: "pill", cx: 450, cy: 2260, w: 220, h: 44, lines: ["End · exit code"] },
   ];
-  return [...startup, ...loop.map((n) => ({ ...n, cy: n.cy + LOOP_Y }))];
+
+  return [...shift(startup, 0), ...shift(page, PAGE_Y), ...shift(loop, LOOP_Y)];
 }
 
 const e = (
@@ -181,58 +277,102 @@ const e = (
   ly = 0,
 ): FlowEdge => ({ id, points, tone, label, lx, ly });
 
-const END_Y = 1125 + LOOP_Y;
-
 const STARTUP_EDGES: FlowEdge[] = [
-  e("begin->cfgExists", [[410, 62], [410, 86]]),
-  e("cfgExists->thrValid", [[410, 172], [410, 201]], "yes", "YES", 440, 187),
-  e("cfgExists->cfgError", [[540, 130], [690, 130], [690, 213]], "no", "NO", 600, 113),
-  e("thrValid->rulesValid", [[410, 287], [410, 313]], "yes", "YES", 440, 300),
-  e("thrValid->cfgError", [[525, 245], [593, 245]], "no", "NO", 559, 228),
-  e("rulesValid->cfgOk", [[410, 405], [410, 436]], "yes", "YES", 440, 421),
-  e("rulesValid->cfgError", [[540, 360], [690, 360], [690, 277]], "no", "NO", 600, 343),
-  e("cfgOk->start", [[410, 482], [410, 516]]),
-  e("cfgError->end", [[785, 245], [808, 245], [808, END_Y], [522, END_Y]]),
+  e("begin->cfgExists", [[450, 62], [450, 86]]),
+  e("cfgExists->settingsValid", [[450, 172], [450, 196]], "yes", "YES", 480, 185),
+  e("cfgExists->cfgError", [[580, 130], [750, 130], [750, 218]], "no", "NO", 640, 113),
+  e("settingsValid->pricesValid", [[450, 302], [450, 328]], "yes", "YES", 480, 315),
+  e("settingsValid->cfgError", [[600, 250], [653, 250]], "no", "NO", 627, 233),
+  e("pricesValid->cfgOk", [[450, 420], [450, 441]], "yes", "YES", 480, 430),
+  e("pricesValid->cfgError", [[590, 375], [750, 375], [750, 282]], "no", "NO", 640, 358),
+  e("cfgOk->openPage", [[450, 487], [450, PAGE_Y + 14]]),
+  e("cfgError->end", [[845, 250], [905, 250], [905, END_Y], [562, END_Y]]),
 ];
 
-// Written relative to the top of the reading loop, then shifted down by LOOP_Y.
+// Section 2, relative to PAGE_Y.
+const PAGE_EDGES: FlowEdge[] = [
+  e("openPage->pageOk", [[450, 64], [450, 100]]),
+  e("pageOk->readDropdown", [[450, 198], [450, 239]], "yes", "YES", 480, 218),
+  e("pageOk->pageRetry", [[590, 150], [663, 150]], "no", "NO", 627, 133),
+  e("pageRetry->openPage", [[750, 110], [750, 40], [582, 40]], "yes", "RETRY", 750, 75),
+  e("pageRetry->pageFail", [[750, 190], [750, 233]], "no", "NO", 778, 212),
+  e("pageFail->close", [[850, 265], [885, 265], [885, CLOSE_Y - PAGE_Y], [582, CLOSE_Y - PAGE_Y]]),
+  e("readDropdown->hasCompanies", [[450, 289], [450, 326]]),
+  e("hasCompanies->companyStart", [[450, 412], [450, LOOP_Y - PAGE_Y + 16]], "yes", "YES", 480, 435),
+  e("hasCompanies->ddFail", [[575, 370], [648, 370]], "no", "NO", 612, 353),
+  e("ddFail->close", [[850, 370], [885, 370], [885, CLOSE_Y - PAGE_Y], [582, CLOSE_Y - PAGE_Y]]),
+];
+
+// Section 3, relative to LOOP_Y.
+const JUNCTION_RULES = 990;
 const LOOP_EDGES: FlowEdge[] = [
-  e("start->valid", [[410, 62], [410, 91]]),
-  e("valid->priceError", [[300, 135], [242, 135]], "no", "NO", 272, 118),
-  e("valid->update", [[410, 177], [410, 214]], "yes", "YES", 440, 194),
-  e("priceError->retryValid", [[140, 169], [140, 196]]),
-  e("retryValid->update", [[240, 240], [293, 240]], "yes", "YES", 266, 223),
-  e("retryValid->readExc", [[140, 282], [140, 318]], "no", "NO", 168, 299),
-  e("readExc->end", [[140, 380], [140, 398], [42, 398], [42, 1125], [298, 1125]]),
-  e("update->ruleB", [[410, 264], [410, 293]]),
-  e("ruleB->skipAlert", [[550, 350], [613, 350]], "no", "NO", 582, 333),
-  e("ruleB->alertSent", [[410, 405], [410, 440]], "yes", "YES", 440, 421),
-  e("alertSent->skipDup", [[535, 490], [613, 490]], "yes", "YES", 574, 473),
-  e("alertSent->notify", [[410, 538], [410, 575]], "no", "NO", 436, 555),
-  e("notify->isR3", [[410, 633], [410, 681]]),
-  e("skipDup->isR3", [[690, 514], [690, 660], [410, 660], [410, 681]]),
-  e("skipAlert->isR3", [[765, 350], [795, 350], [795, 660], [410, 660], [410, 681]]),
-  e("isR3->next", [[300, 725], [237, 725]], "no", "NO", 269, 708),
-  e("next->start", [[69, 725], [14, 725], [14, 40], [298, 40]]),
-  e("isR3->ruleExists", [[410, 767], [410, 795]], "yes", "YES", 440, 781),
-  e("ruleExists->noRule", [[535, 845], [578, 845]], "no", "NO", 556, 828),
-  e("ruleExists->compare", [[410, 893], [410, 930]], "yes", "YES", 440, 912),
-  e("compare->buy", [[330, 988], [330, 1008], [230, 1008], [230, 1026]], "neutral", "BELOW", 268, 1008),
-  e("compare->hold", [[410, 988], [410, 1026]], "neutral", "EQUAL", 410, 1008),
-  e("compare->sell", [[490, 988], [490, 1008], [590, 1008], [590, 1026]], "neutral", "ABOVE", 552, 1008),
-  e("buy->end", [[230, 1072], [230, 1125], [298, 1125]]),
-  e("hold->end", [[410, 1072], [410, 1101]]),
-  e("sell->end", [[590, 1072], [590, 1125], [522, 1125]]),
-  e("noRule->end", [[675, 867], [675, 1125], [522, 1125]]),
+  e("companyStart->nameShown", [[450, 62], [450, 93]]),
+  e("companyStart->unexpected", [[610, 40], [668, 40]], "no", "ERROR", 639, 23),
+  e("unexpected->close", [[850, 40], [865, 40], [865, 2170], [582, 2170]]),
+  e("nameShown->readingStart", [[450, 185], [450, 306]], "yes", "YES", 480, 245),
+  e("nameShown->nameRetry", [[315, 140], [277, 140]], "no", "NO", 296, 123),
+  e("nameRetry->companyStart", [[190, 100], [190, 40], [288, 40]], "yes", "RETRY", 190, 70),
+  e("nameRetry->companyFailed", [[190, 180], [190, 215]], "no", "NO", 218, 197),
+  e("companyFailed->moreCompanies", [[85, 245], [34, 245], [34, 1895], [450, 1895], [450, 1913]]),
+  e("readingStart->priceValid", [[450, 352], [450, 386]]),
+  e("priceValid->lutChanged", [[450, 472], [450, 510]], "yes", "YES", 480, 490),
+  e("priceValid->priceRetry", [[560, 430], [643, 430]], "no", "NO", 600, 413),
+  e("priceRetry->readingStart", [[730, 390], [730, 330], [602, 330]], "yes", "RETRY", 730, 360),
+  e("priceRetry->priceError", [[730, 470], [730, 510]], "no", "NO", 758, 490),
+  e("priceError->isR3", [[835, 540], [850, 540], [850, JUNCTION_RULES], [450, JUNCTION_RULES], [450, 1006]]),
+  e("lutChanged->ruleB", [[450, 608], [450, 633]], "yes", "YES", 480, 620),
+  e("lutChanged->stale", [[315, 560], [267, 560]], "no", "NO", 291, 543),
+  e("stale->isR3", [[170, 588], [170, JUNCTION_RULES], [450, JUNCTION_RULES], [450, 1006]]),
+  e("ruleB->alertSent", [[450, 745], [450, 770]], "yes", "YES", 480, 757),
+  e("ruleB->skipAlert", [[595, 690], [643, 690]], "no", "NO", 619, 673),
+  e("alertSent->skipDup", [[585, 820], [633, 820]], "yes", "YES", 609, 803),
+  e("alertSent->notify", [[450, 868], [450, 905]], "no", "NO", 476, 886),
+  e("notify->isR3", [[450, 963], [450, 1006]]),
+  e("skipAlert->isR3", [[795, 690], [810, 690], [810, JUNCTION_RULES], [450, JUNCTION_RULES], [450, 1006]]),
+  e("skipDup->isR3", [[720, 848], [720, JUNCTION_RULES], [450, JUNCTION_RULES], [450, 1006]]),
+  e("isR3->r3Ok", [[450, 1092], [450, 1118]], "yes", "YES", 480, 1105),
+  e("isR3->writeRow", [[560, 1050], [850, 1050], [850, 1580], [592, 1580]], "no", "NO", 600, 1033),
+  e("r3Ok->ruleExists", [[450, 1210], [450, 1235]], "yes", "YES", 480, 1222),
+  e("r3Ok->noDecision", [[325, 1165], [277, 1165]], "no", "NO", 301, 1148),
+  e("noDecision->writeRow", [[190, 1187], [190, 1580], [308, 1580]]),
+  e("ruleExists->compare", [[450, 1333], [450, 1365]], "yes", "YES", 480, 1349),
+  e("ruleExists->noRule", [[590, 1285], [638, 1285]], "no", "NO", 614, 1268),
+  e("noRule->writeRow", [[740, 1315], [740, 1580], [592, 1580]]),
+  e("compare->buy", [[370, 1423], [370, 1443], [270, 1443], [270, 1461]], "neutral", "BELOW", 318, 1443),
+  e("compare->hold", [[450, 1423], [450, 1461]], "neutral", "EQUAL", 450, 1443),
+  e("compare->sell", [[530, 1423], [530, 1443], [630, 1443], [630, 1461]], "neutral", "ABOVE", 582, 1443),
+  e("buy->writeRow", [[270, 1507], [270, 1580], [308, 1580]]),
+  e("hold->writeRow", [[450, 1507], [450, 1550]]),
+  e("sell->writeRow", [[630, 1507], [630, 1580], [592, 1580]]),
+  e("writeRow->saved", [[450, 1608], [450, 1646]]),
+  e("saved->moreReadings", [[450, 1732], [450, 1773]], "yes", "YES", 480, 1750),
+  e("saved->backup", [[560, 1690], [623, 1690]], "no", "NO", 591, 1673),
+  e("backup->moreReadings", [[740, 1718], [740, 1760], [450, 1760], [450, 1773]]),
+  e("moreReadings->readingStart", [[315, 1820], [54, 1820], [54, 330], [298, 330]], "yes", "YES", 280, 1803),
+  e("moreReadings->moreCompanies", [[450, 1865], [450, 1913]], "no", "NO", 476, 1885),
+  e("moreCompanies->companyStart", [[330, 1960], [14, 1960], [14, 2], [450, 2], [450, 16]], "yes", "YES", 300, 1943),
+  e("moreCompanies->summary", [[450, 2005], [450, 2045]], "no", "NO", 476, 2025),
+  e("summary->close", [[450, 2103], [450, 2144]]),
+  e("close->end", [[450, 2194], [450, 2236]]),
 ];
 
-export const FLOW_EDGES: FlowEdge[] = [
-  ...STARTUP_EDGES,
-  ...LOOP_EDGES.map((edge) => ({
+const offset = (edges: FlowEdge[], dy: number): FlowEdge[] =>
+  edges.map((edge) => ({
     ...edge,
-    points: edge.points.map(([x, y]): [number, number] => [x, y + LOOP_Y]),
-    ly: edge.ly + LOOP_Y,
-  })),
+    points: edge.points.map(([x, y]): [number, number] => [x, y + dy]),
+    ly: edge.ly + dy,
+  }));
+
+export const FLOW_EDGES: FlowEdge[] = [...STARTUP_EDGES, ...offset(PAGE_EDGES, PAGE_Y), ...offset(LOOP_EDGES, LOOP_Y)];
+
+export const SECTION_LABELS: { text: string; x: number; y: number }[] = [
+  { text: "1 · STARTUP — CHECK THE CONFIG FILE (EX-07)", x: 24, y: 24 },
+  { text: "2 · OPEN THE PAGE, READ THE DROPDOWN (STEPS 3, 1, 4)", x: 24, y: PAGE_Y + 6 },
+  { text: "3 · FOR EACH COMPANY (STEP 5)", x: 24, y: LOOP_Y - 14 },
+  { text: "4 · EACH READING (STEP 6), RULE B", x: 610, y: LOOP_Y + 300 },
+  { text: "5 · RULE C AFTER READING 3", x: 570, y: LOOP_Y + 1120 },
+  { text: "6 · SAVE AND LOOP (STEPS 8, 9)", x: 70, y: LOOP_Y + 1665 },
+  { text: "7 · FINISH (STEP 10)", x: 620, y: LOOP_Y + 2080 },
 ];
 
 export function edgePath(points: [number, number][]): string {

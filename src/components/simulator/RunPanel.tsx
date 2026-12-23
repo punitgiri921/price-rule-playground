@@ -1,13 +1,18 @@
-import { BellRing, OctagonAlert } from "lucide-react";
+import { BellRing, OctagonAlert, TriangleAlert } from "lucide-react";
 
 import {
+  STOP_CODES,
+  backupPath,
+  currentCompany,
   currentRaw,
   fmtMoney,
   isConfigCheck,
-  parsePrice,
+  retriesOf,
   showRaw,
+  summarize,
   type Decision,
-  type ReadingRow,
+  type OutputRow,
+  type RowStatus,
   type SimConfig,
   type SimState,
 } from "@/lib/simulator/engine";
@@ -24,10 +29,10 @@ export function DecisionBadge({ decision, large }: { decision: Decision | null; 
   return (
     <span
       className={cn(
-        "inline-flex items-center rounded-md border font-mono font-semibold",
+        "inline-flex items-center rounded-md border font-mono font-semibold whitespace-nowrap",
         large ? "px-3 py-1 text-base" : "px-1.5 py-0.5 text-[11px]",
         decision === null && "border-dashed text-muted-foreground",
-        decision === "UNMATCHED_COMPANY"
+        decision === "UNMATCHED_COMPANY" || decision === "NO_DECISION"
           ? "border-warn/40 bg-warn-soft text-warn"
           : decision !== null && "border-primary/30 bg-primary-soft text-primary",
       )}
@@ -37,54 +42,79 @@ export function DecisionBadge({ decision, large }: { decision: Decision | null; 
   );
 }
 
+function StatusText({ status }: { status: RowStatus }) {
+  return (
+    <span
+      className={cn(
+        "font-mono font-semibold whitespace-nowrap",
+        status === "OK" && "text-yes",
+        (status === "PRICE_ERROR" || status === "FAILED") && "text-no",
+        status === "STALE" && "text-warn",
+        (status === "PENDING" || status === "NOT_PROCESSED") && "font-normal text-muted-foreground",
+      )}
+    >
+      {status === "PENDING" ? "pending" : status}
+    </span>
+  );
+}
+
 function Stat({ label, children, testId }: { label: string; children: React.ReactNode; testId?: string }) {
   return (
-    <div className="rounded-md border bg-card px-3 py-2">
+    <div className="min-w-0 rounded-md border bg-card px-3 py-2">
       <dt className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">{label}</dt>
-      <dd className="mt-0.5 font-mono text-sm font-semibold" data-testid={testId}>
+      <dd className="mt-0.5 truncate font-mono text-sm font-semibold" data-testid={testId}>
         {children}
       </dd>
     </div>
   );
 }
 
-function Attempts({ row }: { row: ReadingRow }) {
-  if (row.attempts === 0) return <span className="text-muted-foreground">—</span>;
-  const list = [row.attempt1, ...(row.attempts === 2 ? [row.attempt2 ?? ""] : [])];
-  return (
-    <span className="block space-y-0.5 font-mono text-[11px] whitespace-nowrap">
-      {list.map((raw, i) => {
-        const ok = parsePrice(raw) !== null;
-        // A forced branch can accept or reject a value against the data, so show the real check only.
-        return (
-          <span key={i} className="block">
-            <span className="text-muted-foreground">#{i + 1}</span> {showRaw(raw)}{" "}
-            <span className={cn("font-semibold", ok ? "text-yes" : "text-no")}>{ok ? "valid" : "invalid"}</span>
-          </span>
-        );
-      })}
-    </span>
-  );
+const COLUMNS = [
+  "RunID",
+  "Company",
+  "ReadingNo",
+  "Price",
+  "LastUpdated",
+  "CapturedAt",
+  "BelowThreshold",
+  "AlertSent",
+  "Decision",
+  "Status",
+  "Error",
+];
+
+function PriceCell({ row }: { row: OutputRow }) {
+  if (row.status === "NOT_PROCESSED" || row.status === "FAILED") return <span className="text-muted-foreground">—</span>;
+  if (row.price !== null) return <>{fmtMoney(row.price)}</>;
+  const last = row.values[row.values.length - 1];
+  return <span className="text-muted-foreground">{last === undefined ? "—" : showRaw(last)}</span>;
 }
 
 export function RunPanel({ state, config }: { state: SimState; config: SimConfig }) {
   const branch = state.lastBranch;
   const events = [...state.log].reverse();
+  const company = currentCompany(state, config);
+  const total = state.dropdown?.length ?? config.companies.length;
+  const retries = retriesOf(config) ?? 0;
+  const summary = summarize(state);
+  const showSummary = state.done && state.configOk === true && state.dropdown !== null && state.dropdown.length > 0;
   return (
     <div className="space-y-5">
-      {state.exception && (
+      {state.stopped && (
         <section
           role="alert"
-          data-testid="business-exception"
+          data-testid="run-stopped"
           className="grid grid-cols-[auto_minmax(0,1fr)] gap-2 rounded-md border border-no/50 bg-no-soft px-3 py-2.5 text-sm"
         >
           <OctagonAlert className="mt-0.5 size-4 shrink-0 text-no" />
           <div className="min-w-0">
-            <p className="font-semibold text-no">{state.exception}</p>
+            <p className="font-semibold text-no">
+              {state.stopped} · {state.exceptions.find((x) => x.code === state.stopped)?.text}
+            </p>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              {state.configOk === false
-                ? "The program stopped before Reading 1. No reading was processed and Rule B and Rule C did not run."
-                : "The run was terminated. Later readings were not processed and Rule C did not run."}
+              {state.stopped === "EX-07"
+                ? "The bot stopped before the browser opened. Exit code 1."
+                : "The bot took a screenshot, logged the error, closed the browser and stopped. Exit code 1."}
             </p>
           </div>
         </section>
@@ -93,7 +123,7 @@ export function RunPanel({ state, config }: { state: SimState; config: SimConfig
       <section>
         <h3 className="mb-2 text-sm font-semibold">Current variables</h3>
         <dl className="grid grid-cols-2 gap-2">
-          <Stat label="Config validation" testId="var-config">
+          <Stat label="Config check" testId="var-config">
             <span
               className={cn(
                 state.configOk === true && "text-yes",
@@ -101,35 +131,39 @@ export function RunPanel({ state, config }: { state: SimState; config: SimConfig
                 state.configOk === null && "font-normal text-muted-foreground",
               )}
             >
-              {state.configOk === null ? "pending" : state.configOk ? "PASS" : "FAIL"}
+              {state.configOk === null ? "pending" : state.configOk ? "PASS" : "FAIL · EX-07"}
             </span>
           </Stat>
+          <Stat label="Company" testId="var-company">
+            {state.companyIndex < 0 ? "—" : `${state.companyIndex + 1} of ${total} · ${company?.name ?? ""}`}
+          </Stat>
           <Stat label="Reading" testId="var-reading">
-            {state.reading === 0 ? "—" : `${state.reading} of 3`}
+            {state.reading === 0 ? "—" : `${state.reading} of 3 · try ${state.attempt} of ${retries + 1}`}
           </Stat>
-          <Stat label="Current price">
-            {state.reading === 0 ? "—" : showRaw(currentRaw(state, config))}
-          </Stat>
-          <Stat label="Attempt" testId="var-attempt">
-            {state.reading === 0 ? "—" : `${state.attempt} of 2`}
-          </Stat>
-          <Stat label="latest_valid_price" testId="var-latest">
-            {fmtMoney(state.latestValid)}
-          </Stat>
+          <Stat label="Current price">{state.reading === 0 ? "—" : showRaw(currentRaw(state, config))}</Stat>
           <Stat label="Run-level AlertSent" testId="var-alert">
             <span className={state.runAlertSent ? "text-yes" : undefined}>{state.runAlertSent ? "Yes" : "No"}</span>
           </Stat>
-          <Stat label="Notifications sent" testId="var-notifications">
+          <Stat label="Notifications" testId="var-notifications">
             {state.notifications.length}
           </Stat>
-          <Stat label="Decision">
-            {state.exception ? (
-              <span className="text-no">none — exception</span>
+          <Stat label="Exceptions" testId="var-exceptions">
+            <span className={state.exceptions.length > 0 ? "text-warn" : undefined}>{state.exceptions.length}</span>
+          </Stat>
+          <Stat label="Exit code" testId="var-exit">
+            {state.exitCode === null ? (
+              <span className="font-normal text-muted-foreground">running</span>
             ) : (
-              <DecisionBadge decision={state.decision} />
+              <span className={state.exitCode === 0 ? "text-yes" : "text-no"}>{state.exitCode}</span>
             )}
           </Stat>
         </dl>
+        <p className="mt-2 truncate rounded-md border bg-card px-3 py-2 font-mono text-[11px] text-muted-foreground">
+          Saving to:{" "}
+          <span className={cn("font-semibold", state.saveTarget === "backup" ? "text-warn" : "text-foreground")}>
+            {state.saveTarget === "backup" ? backupPath(config, state.runId) : config.outputPath.trim()}
+          </span>
+        </p>
         <div className="mt-2 rounded-md border bg-card px-3 py-2 text-xs">
           <p className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">Last branch</p>
           {branch ? (
@@ -146,9 +180,7 @@ export function RunPanel({ state, config }: { state: SimState; config: SimConfig
                 {CHOICE_LABEL[branch.answer]}
               </span>
               {branch.forced && (
-                <span className="ml-1 rounded bg-warn-soft px-1.5 py-0.5 text-[11px] font-semibold text-warn">
-                  FORCED
-                </span>
+                <span className="ml-1 rounded bg-warn-soft px-1.5 py-0.5 text-[11px] font-semibold text-warn">FORCED</span>
               )}
               <span className="mt-1 block text-muted-foreground">{branch.reason}</span>
             </p>
@@ -174,13 +206,39 @@ export function RunPanel({ state, config }: { state: SimState; config: SimConfig
         </section>
       )}
 
+      {showSummary && (
+        <section data-testid="summary" className="rounded-md border bg-card px-3 py-2.5 text-xs">
+          <h3 className="text-sm font-semibold">Summary (Step 10)</h3>
+          <p className="mt-1 text-muted-foreground">
+            {summary.rowsWritten} row(s) written{summary.toBackup > 0 ? `, ${summary.toBackup} to the backup file` : ""} ·{" "}
+            {summary.alerts} notification(s) · {summary.exceptions} exception(s) · exit code {state.exitCode}
+          </p>
+          <ul className="mt-1.5 space-y-1">
+            {summary.perCompany.map((p) => (
+              <li key={p.company} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
+                <span className="truncate">{p.company}</span>
+                {p.decision ? (
+                  <DecisionBadge decision={p.decision} />
+                ) : (
+                  <span
+                    className={cn("font-mono text-[11px] font-semibold", p.status === "FAILED" ? "text-no" : "text-muted-foreground")}
+                  >
+                    {p.status}
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       <section>
-        <h3 className="mb-2 text-sm font-semibold">Output rows</h3>
+        <h3 className="mb-2 text-sm font-semibold">Results sheet (Step 8)</h3>
         <div className="overflow-x-auto rounded-md border bg-card">
-          <table className="w-full min-w-[560px] text-left text-xs" data-testid="output-rows">
+          <table className="w-full min-w-[980px] text-left text-xs" data-testid="output-rows">
             <thead className="bg-muted text-[11px] text-muted-foreground">
               <tr>
-                {["No", "Attempts", "Price", "Status", "Below thr.", "AlertSent", "Decision", "Error"].map((h) => (
+                {COLUMNS.map((h) => (
                   <th key={h} className="px-1.5 py-1.5 font-medium whitespace-nowrap">
                     {h}
                   </th>
@@ -188,69 +246,60 @@ export function RunPanel({ state, config }: { state: SimState; config: SimConfig
               </tr>
             </thead>
             <tbody>
-              {state.rows.map((row) => {
-                const active = !state.done && row.readingNo === state.reading;
-                const shown = row.attempts === 2 ? (row.attempt2 ?? "") : row.attempt1;
-                const n = row.price ?? (row.status === "PENDING" ? parsePrice(shown) : null);
-                return (
-                  <tr key={row.readingNo} className={cn("border-t", active && "bg-primary-soft")}>
-                    <td className="px-2 py-1.5 font-mono font-semibold">{row.readingNo}</td>
-                    <td className="px-2 py-1.5">
-                      <Attempts row={row} />
-                    </td>
-                    <td className="px-2 py-1.5 font-mono whitespace-nowrap">
-                      {row.status === "NOT_PROCESSED" ? (
-                        <span className="text-muted-foreground">—</span>
-                      ) : n !== null ? (
-                        fmtMoney(n)
-                      ) : (
-                        showRaw(shown)
-                      )}
-                    </td>
-                    <td className="px-2 py-1.5 whitespace-nowrap">
-                      <span
-                        className={cn(
-                          "font-mono font-semibold",
-                          row.status === "VALID" && "text-yes",
-                          row.status === "PRICE_ERROR" && "text-no",
-                          (row.status === "PENDING" || row.status === "NOT_PROCESSED") &&
-                            "font-normal text-muted-foreground",
-                        )}
-                      >
-                        {row.status === "PENDING"
-                          ? "pending"
-                          : row.status === "NOT_PROCESSED"
-                            ? "not processed"
-                            : row.status}
-                        {row.status === "VALID" && row.attempts === 2 && (
-                          <span className="font-sans font-normal text-muted-foreground"> on attempt 2</span>
-                        )}
-                      </span>
-                      {row.forced && <span className="ml-1 text-[10px] font-semibold text-warn">forced</span>}
-                    </td>
-                    <td className="px-2 py-1.5">{yesNo(row.belowThreshold)}</td>
-                    <td className="px-2 py-1.5">{yesNo(row.alertSent)}</td>
-                    <td className="px-2 py-1.5">
-                      {row.decision ? <DecisionBadge decision={row.decision} /> : <span className="text-muted-foreground">—</span>}
-                    </td>
-                    <td className="px-2 py-1.5 font-mono text-[11px] text-no">{row.error || <span className="text-muted-foreground">—</span>}</td>
-                  </tr>
-                );
-              })}
+              {state.rows.length === 0 && (
+                <tr>
+                  <td colSpan={COLUMNS.length} className="px-2 py-3 text-center text-muted-foreground">
+                    No rows yet.
+                  </td>
+                </tr>
+              )}
+              {state.rows.map((row, i) => (
+                <tr
+                  key={row.key}
+                  className={cn(
+                    "border-t",
+                    !state.done && i === state.rowIndex && "bg-primary-soft",
+                    row.status === "NOT_PROCESSED" && "opacity-60",
+                  )}
+                >
+                  <td className="px-1.5 py-1.5 font-mono text-[10px] whitespace-nowrap text-muted-foreground">{state.runId}</td>
+                  <td className="max-w-[130px] truncate px-1.5 py-1.5" title={row.company}>
+                    {row.company}
+                  </td>
+                  <td className="px-1.5 py-1.5 font-mono">{row.readingNo ?? <span className="text-muted-foreground">—</span>}</td>
+                  <td className="px-1.5 py-1.5 font-mono whitespace-nowrap">
+                    <PriceCell row={row} />
+                    {row.attempts > 1 && <span className="block text-[10px] text-muted-foreground">try {row.attempts}</span>}
+                  </td>
+                  <td className="px-1.5 py-1.5 font-mono">{row.lastUpdated || <span className="text-muted-foreground">—</span>}</td>
+                  <td className="px-1.5 py-1.5 font-mono">{row.capturedAt || <span className="text-muted-foreground">—</span>}</td>
+                  <td className="px-1.5 py-1.5">{yesNo(row.belowThreshold)}</td>
+                  <td className="px-1.5 py-1.5">{yesNo(row.alertSent)}</td>
+                  <td className="px-1.5 py-1.5">
+                    {row.decision ? <DecisionBadge decision={row.decision} /> : <span className="text-muted-foreground">—</span>}
+                  </td>
+                  <td className="px-1.5 py-1.5">
+                    <StatusText status={row.status} />
+                    {row.saved === "backup" && <span className="block text-[10px] font-semibold text-warn">in backup</span>}
+                    {row.forced && <span className="block text-[10px] font-semibold text-warn">forced</span>}
+                  </td>
+                  <td className="min-w-[160px] px-1.5 py-1.5 font-mono text-[11px] text-no">
+                    {row.error || <span className="text-muted-foreground">—</span>}
+                  </td>
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>
         <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
-          <span className="font-semibold text-foreground">Two different AlertSent values:</span> the{" "}
-          <em>run-level</em> flag remembers that an alert went out at any point in this run and never
-          resets between readings. The <em>AlertSent column</em> only says whether a new notification
-          was sent on that specific reading. The decision appears on the Reading 3 row only. Attempts
-          shows the first read and, when it was invalid, the single retry.
+          One row per reading, saved straight away. BelowThreshold is only filled for Exenon UI Pharma. AlertSent is Yes
+          only on the row where a notification went out; the run-level flag stays Yes for the rest of the run. The decision
+          appears on the Reading 3 row. A company that is never shown gets one FAILED row with no ReadingNo.
         </p>
       </section>
 
       <section>
-        <h3 className="mb-2 text-sm font-semibold">Event timeline</h3>
+        <h3 className="mb-2 text-sm font-semibold">Event log</h3>
         {events.length === 0 ? (
           <p className="rounded-md border border-dashed px-3 py-3 text-xs text-muted-foreground">
             Nothing yet. Press Next step or Run automatically.
@@ -258,12 +307,9 @@ export function RunPanel({ state, config }: { state: SimState; config: SimConfig
         ) : (
           <ol className="max-h-80 space-y-1 overflow-y-auto rounded-md border bg-card p-2" data-testid="timeline">
             {events.map((ev) => (
-              <li
-                key={ev.id}
-                className="grid grid-cols-[auto_minmax(0,1fr)] gap-2 rounded px-1.5 py-1 text-xs odd:bg-muted/60"
-              >
+              <li key={ev.id} className="grid grid-cols-[auto_minmax(0,1fr)] gap-2 rounded px-1.5 py-1 text-xs odd:bg-muted/60">
                 <span className="font-mono text-[11px] text-muted-foreground">
-                  {String(ev.step).padStart(2, "0")}·{ev.reading === 0 ? "CFG" : `R${ev.reading}`}
+                  {String(ev.step).padStart(2, "0")}·{ev.where}
                 </span>
                 <span className="min-w-0">
                   {ev.type === "branch" && ev.answer ? (
@@ -283,7 +329,20 @@ export function RunPanel({ state, config }: { state: SimState; config: SimConfig
                     </>
                   ) : (
                     <>
-                      <span className="font-medium">{NODE_TITLE[ev.node]}</span>
+                      <span className="font-medium">
+                        {ev.code && (
+                          <span
+                            className={cn(
+                              "mr-1 inline-flex items-center gap-0.5 rounded px-1 font-mono text-[10px] font-semibold",
+                              STOP_CODES.includes(ev.code) ? "bg-no-soft text-no" : "bg-warn-soft text-warn",
+                            )}
+                          >
+                            <TriangleAlert className="size-3" />
+                            {ev.code}
+                          </span>
+                        )}
+                        {NODE_TITLE[ev.node]}
+                      </span>
                       <span className="block text-muted-foreground">{ev.text}</span>
                     </>
                   )}
