@@ -1,4 +1,4 @@
-import { BellRing, OctagonAlert, TriangleAlert } from "lucide-react";
+import { Mail, MailX, OctagonAlert, TriangleAlert } from "lucide-react";
 
 import {
   STOP_CODES,
@@ -10,6 +10,7 @@ import {
   retriesOf,
   showRaw,
   summarize,
+  thresholdOf,
   type Decision,
   type OutputRow,
   type RowStatus,
@@ -20,8 +21,9 @@ import { cn } from "@/lib/utils";
 
 import { CHOICE_LABEL, NODE_TITLE, choiceTone } from "./labels";
 
-function yesNo(v: boolean | null) {
+function yesNo(v: boolean | "FAILED" | null) {
   if (v === null) return <span className="text-muted-foreground">—</span>;
+  if (v === "FAILED") return <span className="font-mono font-semibold text-no">FAILED</span>;
   return <span className={cn("font-semibold", v ? "text-yes" : "text-muted-foreground")}>{v ? "Yes" : "No"}</span>;
 }
 
@@ -32,7 +34,7 @@ export function DecisionBadge({ decision, large }: { decision: Decision | null; 
         "inline-flex items-center rounded-md border font-mono font-semibold whitespace-nowrap",
         large ? "px-3 py-1 text-base" : "px-1.5 py-0.5 text-[11px]",
         decision === null && "border-dashed text-muted-foreground",
-        decision === "UNMATCHED_COMPANY" || decision === "NO_DECISION"
+        decision === "EXPECTED_PRICE_NOT_FOUND" || decision === "NO_DECISION"
           ? "border-warn/40 bg-warn-soft text-warn"
           : decision !== null && "border-primary/30 bg-primary-soft text-primary",
       )}
@@ -141,11 +143,20 @@ export function RunPanel({ state, config }: { state: SimState; config: SimConfig
             {state.reading === 0 ? "—" : `${state.reading} of 3 · try ${state.attempt} of ${retries + 1}`}
           </Stat>
           <Stat label="Current price">{state.reading === 0 ? "—" : showRaw(currentRaw(state, config))}</Stat>
-          <Stat label="Run-level AlertSent" testId="var-alert">
-            <span className={state.runAlertSent ? "text-yes" : undefined}>{state.runAlertSent ? "Yes" : "No"}</span>
+          <Stat label="Alert check · last side" testId="var-alert">
+            {state.alertCheck === false ? (
+              <span className="text-no">SKIPPED · EX-11</span>
+            ) : state.lastSide === null ? (
+              <span className="font-normal text-muted-foreground">none yet</span>
+            ) : (
+              <>
+                {state.lastSide} · {fmtMoney(state.lastGoodPrice)}
+              </>
+            )}
           </Stat>
-          <Stat label="Notifications" testId="var-notifications">
-            {state.notifications.length}
+          <Stat label="Emails sent" testId="var-emails">
+            {summary.alerts}
+            {summary.emailsFailed > 0 && <span className="text-no"> · {summary.emailsFailed} failed</span>}
           </Stat>
           <Stat label="Exceptions" testId="var-exceptions">
             <span className={state.exceptions.length > 0 ? "text-warn" : undefined}>{state.exceptions.length}</span>
@@ -190,29 +201,67 @@ export function RunPanel({ state, config }: { state: SimState; config: SimConfig
         </div>
       </section>
 
-      {state.notifications.length > 0 && (
-        <section className="space-y-1.5">
-          {state.notifications.map((n, i) => (
-            <div
-              key={i}
-              className="grid grid-cols-[auto_minmax(0,1fr)] gap-2 rounded-md border border-yes/40 bg-yes-soft px-3 py-2 text-xs"
-            >
-              <BellRing className="mt-0.5 size-4 shrink-0 text-yes" />
-              <p className="min-w-0">
-                <span className="font-semibold">Simulated notification</span> — {n.text}
-              </p>
-            </div>
-          ))}
-        </section>
-      )}
+      <section data-testid="emails">
+        <h3 className="mb-2 text-sm font-semibold">Emails this run (simulated)</h3>
+        {state.alertCheck === false ? (
+          <p className="rounded-md border border-no/40 bg-no-soft px-3 py-2 text-xs text-no">
+            Alert check skipped: alert company not found (EX-11). No emails this run.
+          </p>
+        ) : state.emails.length === 0 ? (
+          <p className="rounded-md border border-dashed px-3 py-3 text-xs text-muted-foreground">
+            No emails yet. {config.alertCompany.trim() || "The alert company"} gets one each time its price crosses{" "}
+            {fmtMoney(thresholdOf(config))}, down or up. Nothing is really sent.
+          </p>
+        ) : (
+          <ol className="space-y-1.5">
+            {state.emails.map((m, i) => (
+              <li
+                key={i}
+                className={cn(
+                  "grid grid-cols-[auto_minmax(0,1fr)] gap-2 rounded-md border px-3 py-2 text-xs",
+                  m.status === "FAILED" ? "border-no/40 bg-no-soft" : "border-yes/40 bg-yes-soft",
+                )}
+              >
+                {m.status === "FAILED" ? (
+                  <MailX className="mt-0.5 size-4 shrink-0 text-no" />
+                ) : (
+                  <Mail className="mt-0.5 size-4 shrink-0 text-yes" />
+                )}
+                <div className="min-w-0">
+                  <p className="font-semibold">
+                    {m.subject}{" "}
+                    <span
+                      className={cn(
+                        "ml-1 font-mono text-[10px]",
+                        m.status === "FAILED" ? "text-no" : m.status === "SENT" ? "text-yes" : "text-muted-foreground",
+                      )}
+                    >
+                      {m.status === "FAILED" ? "FAILED · EX-12" : m.status === "SENT" ? "SENT" : "sending"}
+                    </span>
+                  </p>
+                  <p className="mt-0.5 text-muted-foreground">{m.body}</p>
+                  <p className="mt-0.5 font-mono text-[10px] text-muted-foreground">
+                    {m.direction === "DOWN" ? "Down" : "Up"} · {m.previousPrice === null ? "—" : fmtMoney(m.previousPrice)} →{" "}
+                    {fmtMoney(m.price)} · {m.time} · {m.runId} · to {m.to || "(none)"} · from {m.from || "(none)"}
+                  </p>
+                </div>
+              </li>
+            ))}
+          </ol>
+        )}
+      </section>
 
       {showSummary && (
         <section data-testid="summary" className="rounded-md border bg-card px-3 py-2.5 text-xs">
           <h3 className="text-sm font-semibold">Summary (Step 10)</h3>
           <p className="mt-1 text-muted-foreground">
             {summary.rowsWritten} row(s) written{summary.toBackup > 0 ? `, ${summary.toBackup} to the backup file` : ""} ·{" "}
-            {summary.alerts} notification(s) · {summary.exceptions} exception(s) · exit code {state.exitCode}
+            {summary.alerts} email(s) sent{summary.emailsFailed > 0 ? `, ${summary.emailsFailed} failed` : ""} ·{" "}
+            {summary.exceptions} exception(s) · exit code {state.exitCode}
           </p>
+          {summary.alertCheckSkipped && (
+            <p className="mt-1 font-semibold text-no">Alert check skipped: alert company not found</p>
+          )}
           <ul className="mt-1.5 space-y-1">
             {summary.perCompany.map((p) => (
               <li key={p.company} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
@@ -292,9 +341,11 @@ export function RunPanel({ state, config }: { state: SimState; config: SimConfig
           </table>
         </div>
         <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
-          One row per reading, saved straight away. BelowThreshold is only filled for Exenon UI Pharma. AlertSent is Yes
-          only on the row where a notification went out; the run-level flag stays Yes for the rest of the run. The decision
-          appears on the Reading 3 row. A company that is never shown gets one FAILED row with no ReadingNo.
+          One row per reading, saved straight away. BelowThreshold is only filled for the alert company. AlertSent is Yes
+          on each row where a crossing email went out and FAILED when the email failed (EX-12). BelowThreshold Yes with
+          AlertSent Yes is a "fell below" email; BelowThreshold No with AlertSent Yes is a "rose above" email. Both stay
+          blank when EX-11 skips the alert check. The decision appears on the Reading 3 row. A company that is never shown
+          gets one FAILED row with no ReadingNo.
         </p>
       </section>
 

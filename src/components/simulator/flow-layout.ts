@@ -3,12 +3,17 @@ import { fmtMoney, type NodeId } from "@/lib/simulator/engine";
 /** Top of section 2 (open the page and read the dropdown). */
 export const PAGE_Y = 500;
 /** Top of section 3 (the company loop, readings, rules, saving and finish). */
-export const LOOP_Y = 970;
+export const LOOP_Y = 1100;
 export const FLOW_W = 920;
-export const FLOW_H = LOOP_Y + 2300;
+/** Extra room in section 3 for the crossing email steps; everything from Rule C down moves by this much. */
+const EMAIL_D = 130;
+export const FLOW_H = LOOP_Y + 2300 + EMAIL_D;
 
-const CLOSE_Y = LOOP_Y + 2170;
-const END_Y = LOOP_Y + 2260;
+const CLOSE_Y = LOOP_Y + 2170 + EMAIL_D;
+const END_Y = LOOP_Y + 2260 + EMAIL_D;
+
+/** Moves a section-3 y value that sits below the email steps. */
+const lower = (y: number): number => (y >= 980 ? y + EMAIL_D : y);
 
 export interface FlowNode {
   id: NodeId;
@@ -106,6 +111,24 @@ export function buildNodes(ctx: FlowContext): FlowNode[] {
       lines: ["EX-02 · NO DROPDOWN", "Screenshot, stop"],
       tone: "fail",
     },
+    {
+      id: "alertCoOk",
+      shape: "diamond",
+      cx: 450,
+      cy: 480,
+      w: 270,
+      h: 90,
+      lines: ["Alert company from", "config in dropdown?"],
+    },
+    {
+      id: "alertSkip",
+      shape: "rect",
+      cx: 750,
+      cy: 480,
+      w: 220,
+      h: 56,
+      lines: ["EX-11 · Alert company not", "found: skip alert check"],
+    },
   ];
 
   const loop: N[] = [
@@ -169,35 +192,8 @@ export function buildNodes(ctx: FlowContext): FlowNode[] {
       lines: ["Last Updated changed", "since last reading?"],
     },
     { id: "stale", shape: "rect", cx: 170, cy: 560, w: 190, h: 56, lines: ["EX-05 · STALE", "log WARNING"] },
-    {
-      id: "ruleB",
-      shape: "diamond",
-      cx: 450,
-      cy: 690,
-      w: 290,
-      h: 110,
-      lines: ["Company is", "Exenon UI Pharma AND", ctx.threshold === null ? "price < threshold?" : `price < ${fmtMoney(ctx.threshold)}?`],
-    },
+    { id: "ruleB", shape: "diamond", cx: 450, cy: 690, w: 260, h: 96, lines: ["Is this the", "alert company?"] },
     { id: "skipAlert", shape: "rect", cx: 720, cy: 690, w: 150, h: 48, lines: ["Skip alert"] },
-    {
-      id: "alertSent",
-      shape: "diamond",
-      cx: 450,
-      cy: 820,
-      w: 270,
-      h: 96,
-      lines: ["Already alerted", "this run?"],
-    },
-    { id: "skipDup", shape: "rect", cx: 720, cy: 820, w: 170, h: 56, lines: ["EX-10 · Skip", "repeat alert"] },
-    {
-      id: "notify",
-      shape: "rect",
-      cx: 450,
-      cy: 935,
-      w: 260,
-      h: 56,
-      lines: ["Notify user once (simulated)", "Set AlertSent = Yes"],
-    },
     { id: "isR3", shape: "diamond", cx: 450, cy: 1050, w: 220, h: 84, lines: ["Is this Reading 3?"] },
     { id: "r3Ok", shape: "diamond", cx: 450, cy: 1165, w: 250, h: 90, lines: ["Reading 3", "status OK?"] },
     { id: "noDecision", shape: "outcome", cx: 190, cy: 1165, w: 170, h: 44, lines: ["NO_DECISION"] },
@@ -210,7 +206,7 @@ export function buildNodes(ctx: FlowContext): FlowNode[] {
       h: 96,
       lines: ["Company has expected", "price in config?"],
     },
-    { id: "noRule", shape: "outcome", cx: 740, cy: 1285, w: 200, h: 60, lines: ["EX-06", "UNMATCHED_COMPANY"] },
+    { id: "noRule", shape: "outcome", cx: 740, cy: 1285, w: 200, h: 60, lines: ["EX-06 · Expected", "price not found"] },
     {
       id: "compare",
       shape: "rect",
@@ -265,7 +261,42 @@ export function buildNodes(ctx: FlowContext): FlowNode[] {
     { id: "end", shape: "pill", cx: 450, cy: 2260, w: 220, h: 44, lines: ["End · exit code"] },
   ];
 
-  return [...shift(startup, 0), ...shift(page, PAGE_Y), ...shift(loop, LOOP_Y)];
+  const thr = ctx.threshold === null ? "threshold" : fmtMoney(ctx.threshold);
+  // Crossing email steps, already in their final place.
+  const email: N[] = [
+    {
+      id: "crossed",
+      shape: "diamond",
+      cx: 450,
+      cy: 820,
+      w: 270,
+      h: 104,
+      lines: [`Price crossed ${thr}`, "since last good", "reading?"],
+    },
+    { id: "noCross", shape: "rect", cx: 700, cy: 820, w: 160, h: 56, lines: ["No crossing,", "no email"] },
+    {
+      id: "sendEmail",
+      shape: "rect",
+      cx: 450,
+      cy: 935,
+      w: 280,
+      h: 56,
+      lines: ["Send crossing email", "(simulated): down or up"],
+    },
+    { id: "emailOk", shape: "diamond", cx: 450, cy: 1055, w: 220, h: 84, lines: ["Email sent?"] },
+    {
+      id: "emailFail",
+      shape: "rect",
+      cx: 700,
+      cy: 1055,
+      w: 180,
+      h: 56,
+      lines: ["EX-12 · Email failed", "AlertSent = FAILED"],
+    },
+  ];
+  const loopPlaced = [...loop.map((n) => ({ ...n, cy: lower(n.cy) })), ...email];
+
+  return [...shift(startup, 0), ...shift(page, PAGE_Y), ...shift(loopPlaced, LOOP_Y)];
 }
 
 const e = (
@@ -298,7 +329,10 @@ const PAGE_EDGES: FlowEdge[] = [
   e("pageRetry->pageFail", [[750, 190], [750, 233]], "no", "NO", 778, 212),
   e("pageFail->close", [[850, 265], [885, 265], [885, CLOSE_Y - PAGE_Y], [582, CLOSE_Y - PAGE_Y]]),
   e("readDropdown->hasCompanies", [[450, 289], [450, 326]]),
-  e("hasCompanies->companyStart", [[450, 412], [450, LOOP_Y - PAGE_Y + 16]], "yes", "YES", 480, 435),
+  e("hasCompanies->alertCoOk", [[450, 412], [450, 433]], "yes", "YES", 480, 422),
+  e("alertCoOk->companyStart", [[450, 525], [450, LOOP_Y - PAGE_Y + 16]], "yes", "YES", 480, 552),
+  e("alertCoOk->alertSkip", [[585, 480], [638, 480]], "no", "NO", 612, 463),
+  e("alertSkip->companyStart", [[750, 508], [750, 575], [450, 575], [450, LOOP_Y - PAGE_Y + 16]]),
   e("hasCompanies->ddFail", [[575, 370], [648, 370]], "no", "NO", 612, 353),
   e("ddFail->close", [[850, 370], [885, 370], [885, CLOSE_Y - PAGE_Y], [582, CLOSE_Y - PAGE_Y]]),
 ];
@@ -323,13 +357,8 @@ const LOOP_EDGES: FlowEdge[] = [
   e("lutChanged->ruleB", [[450, 608], [450, 633]], "yes", "YES", 480, 620),
   e("lutChanged->stale", [[315, 560], [267, 560]], "no", "NO", 291, 543),
   e("stale->isR3", [[170, 588], [170, JUNCTION_RULES], [450, JUNCTION_RULES], [450, 1006]]),
-  e("ruleB->alertSent", [[450, 745], [450, 770]], "yes", "YES", 480, 757),
-  e("ruleB->skipAlert", [[595, 690], [643, 690]], "no", "NO", 619, 673),
-  e("alertSent->skipDup", [[585, 820], [633, 820]], "yes", "YES", 609, 803),
-  e("alertSent->notify", [[450, 868], [450, 905]], "no", "NO", 476, 886),
-  e("notify->isR3", [[450, 963], [450, 1006]]),
+  e("ruleB->skipAlert", [[580, 690], [643, 690]], "no", "NO", 612, 673),
   e("skipAlert->isR3", [[795, 690], [810, 690], [810, JUNCTION_RULES], [450, JUNCTION_RULES], [450, 1006]]),
-  e("skipDup->isR3", [[720, 848], [720, JUNCTION_RULES], [450, JUNCTION_RULES], [450, 1006]]),
   e("isR3->r3Ok", [[450, 1092], [450, 1118]], "yes", "YES", 480, 1105),
   e("isR3->writeRow", [[560, 1050], [850, 1050], [850, 1580], [592, 1580]], "no", "NO", 600, 1033),
   e("r3Ok->ruleExists", [[450, 1210], [450, 1235]], "yes", "YES", 480, 1222),
@@ -356,6 +385,26 @@ const LOOP_EDGES: FlowEdge[] = [
   e("close->end", [[450, 2194], [450, 2236]]),
 ];
 
+// Crossing email edges, in final section-3 coordinates (not moved by lower()).
+const J = JUNCTION_RULES + EMAIL_D;
+const EMAIL_EDGES: FlowEdge[] = [
+  e("ruleB->crossed", [[450, 738], [450, 766]], "yes", "YES", 480, 752),
+  e("crossed->noCross", [[585, 820], [618, 820]], "no", "NO", 601, 803),
+  e("noCross->isR3", [[780, 820], [810, 820], [810, J], [450, J], [450, 1006 + EMAIL_D]]),
+  e("crossed->sendEmail", [[450, 872], [450, 905]], "yes", "YES", 480, 888),
+  e("sendEmail->emailOk", [[450, 963], [450, 1011]]),
+  e("emailOk->isR3", [[450, 1097], [450, 1006 + EMAIL_D]], "yes", "YES", 480, 1106),
+  e("emailOk->emailFail", [[560, 1055], [608, 1055]], "no", "NO", 584, 1038),
+  e("emailFail->isR3", [[700, 1083], [700, J], [450, J], [450, 1006 + EMAIL_D]]),
+];
+
+const lowerEdges = (edges: FlowEdge[]): FlowEdge[] =>
+  edges.map((edge) => ({
+    ...edge,
+    points: edge.points.map(([x, y]): [number, number] => [x, lower(y)]),
+    ly: lower(edge.ly),
+  }));
+
 const offset = (edges: FlowEdge[], dy: number): FlowEdge[] =>
   edges.map((edge) => ({
     ...edge,
@@ -363,16 +412,16 @@ const offset = (edges: FlowEdge[], dy: number): FlowEdge[] =>
     ly: edge.ly + dy,
   }));
 
-export const FLOW_EDGES: FlowEdge[] = [...STARTUP_EDGES, ...offset(PAGE_EDGES, PAGE_Y), ...offset(LOOP_EDGES, LOOP_Y)];
+export const FLOW_EDGES: FlowEdge[] = [...STARTUP_EDGES, ...offset(PAGE_EDGES, PAGE_Y), ...offset([...lowerEdges(LOOP_EDGES), ...EMAIL_EDGES], LOOP_Y)];
 
 export const SECTION_LABELS: { text: string; x: number; y: number }[] = [
   { text: "1 · STARTUP — CHECK THE CONFIG FILE (EX-07)", x: 24, y: 24 },
   { text: "2 · OPEN THE PAGE, READ THE DROPDOWN (STEPS 3, 1, 4)", x: 24, y: PAGE_Y + 6 },
   { text: "3 · FOR EACH COMPANY (STEP 5)", x: 24, y: LOOP_Y - 14 },
-  { text: "4 · EACH READING (STEP 6), RULE B", x: 610, y: LOOP_Y + 300 },
-  { text: "5 · RULE C AFTER READING 3", x: 570, y: LOOP_Y + 1120 },
-  { text: "6 · SAVE AND LOOP (STEPS 8, 9)", x: 70, y: LOOP_Y + 1665 },
-  { text: "7 · FINISH (STEP 10)", x: 620, y: LOOP_Y + 2080 },
+  { text: "4 · EACH READING (STEP 6), CROSSING ALERT", x: 560, y: LOOP_Y + 300 },
+  { text: "5 · RULE C AFTER READING 3", x: 570, y: LOOP_Y + 1120 + EMAIL_D },
+  { text: "6 · SAVE AND LOOP (STEPS 8, 9)", x: 70, y: LOOP_Y + 1665 + EMAIL_D },
+  { text: "7 · FINISH (STEP 10)", x: 620, y: LOOP_Y + 2080 + EMAIL_D },
 ];
 
 export function edgePath(points: [number, number][]): string {

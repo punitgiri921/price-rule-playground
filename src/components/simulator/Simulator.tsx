@@ -99,16 +99,16 @@ export function Simulator() {
     return () => window.clearTimeout(id);
   }, [running, state.done, state.step, speed, step]);
 
-  // Show a simulated notification once per new alert.
+  // Show each simulated email once, when it goes out.
   const shown = useRef(0);
   useEffect(() => {
-    const count = state.notifications.length;
-    if (count > shown.current) {
-      const latest = state.notifications[count - 1];
-      if (latest) toast.success("Simulated notification", { description: latest.text });
+    const sent = state.emails.filter((e) => e.status === "SENT");
+    if (sent.length > shown.current) {
+      const latest = sent[sent.length - 1];
+      if (latest) toast.success("Simulated email", { description: latest.subject });
     }
-    shown.current = count;
-  }, [state.notifications]);
+    shown.current = sent.length;
+  }, [state.emails]);
 
   // Show each exception once, the moment it happens.
   const announced = useRef(0);
@@ -138,7 +138,7 @@ export function Simulator() {
             <h1 className="mt-1 text-2xl font-bold tracking-tight sm:text-3xl">RPA Rule Flow Simulator</h1>
             <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
               Check the config, open the page, then go through every company: three readings each, the
-              alert rule, the decision rule and saving to Excel. Exceptions EX-01 to EX-10 show the moment
+              crossing alert email, the decision rule and saving to Excel. Exceptions EX-01 to EX-12 show the moment
               they happen.
             </p>
           </div>

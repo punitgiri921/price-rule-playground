@@ -1,5 +1,5 @@
 // Pure, browser-only simulation of the whole price bot process (Steps 1 to 10).
-// Nothing here talks to a real site, file, notification service or trading system.
+// Nothing here talks to a real site, file, mail server or trading system.
 
 export const TARGET_COMPANY = "Exenon UI Pharma";
 
@@ -19,6 +19,9 @@ export type NodeId =
   | "readDropdown"
   | "hasCompanies"
   | "ddFail"
+  // Alert company check, right after the dropdown is read (EX-11)
+  | "alertCoOk"
+  | "alertSkip"
   // Company loop (Step 5)
   | "companyStart"
   | "unexpected"
@@ -35,9 +38,11 @@ export type NodeId =
   // Rule B (Step 7)
   | "ruleB"
   | "skipAlert"
-  | "alertSent"
-  | "skipDup"
-  | "notify"
+  | "crossed"
+  | "noCross"
+  | "sendEmail"
+  | "emailOk"
+  | "emailFail"
   // Rule C (Step 7)
   | "isR3"
   | "r3Ok"
@@ -60,7 +65,11 @@ export type NodeId =
   | "end";
 
 export type Choice = "yes" | "no" | "below" | "above" | "equal";
-export type Decision = "BUY" | "SELL" | "HOLD" | "UNMATCHED_COMPANY" | "NO_DECISION";
+export type Decision = "BUY" | "SELL" | "HOLD" | "EXPECTED_PRICE_NOT_FOUND" | "NO_DECISION";
+/** Which side of the threshold a good price is on. Exactly the threshold counts as ABOVE. */
+export type Side = "BELOW" | "ABOVE";
+/** DOWN = fell below the threshold, UP = rose above it. */
+export type Direction = "DOWN" | "UP";
 export type RowStatus = "PENDING" | "OK" | "PRICE_ERROR" | "STALE" | "FAILED" | "NOT_PROCESSED";
 /** How a simulated page action behaves: works, fails on the first try only, or always fails. */
 export type FailMode = "ok" | "once" | "always";
@@ -74,7 +83,8 @@ export type ExCode =
   | "EX-07"
   | "EX-08"
   | "EX-09"
-  | "EX-10";
+  | "EX-11"
+  | "EX-12";
 
 export interface CompanyInput {
   id: string;
@@ -115,7 +125,14 @@ export interface SimConfig {
   fileLocked: boolean;
   /** Company number (1-based) at which an unexpected error happens (EX-09); 0 means never. */
   unexpectedAt: number;
-  initialAlertSent: boolean;
+  /** Alert company from the config file. Rule B only runs for it; not in the dropdown is EX-11. */
+  alertCompany: string;
+  /** Email settings from the config file. No real mail is sent. */
+  emailTo: string;
+  emailFrom: string;
+  emailSubjectPrefix: string;
+  /** Simulates the mail server refusing every email (EX-12). */
+  emailFails: boolean;
 }
 
 export interface OutputRow {
@@ -131,7 +148,8 @@ export interface OutputRow {
   lastUpdated: string;
   capturedAt: string;
   belowThreshold: boolean | null;
-  alertSent: boolean | null;
+  /** true = an email went out on this reading, "FAILED" = EX-12, null = blank. */
+  alertSent: boolean | "FAILED" | null;
   decision: Decision | null;
   status: RowStatus;
   error: string;
@@ -168,10 +186,21 @@ export interface LogEvent {
   code: ExCode | null;
 }
 
-export interface SimNotification {
+export interface SimEmail {
   company: string;
   reading: number;
-  text: string;
+  direction: Direction;
+  price: number;
+  /** Last good price before this one, or null on the first good reading. */
+  previousPrice: number | null;
+  threshold: number;
+  time: string;
+  runId: string;
+  to: string;
+  from: string;
+  subject: string;
+  body: string;
+  status: "SENDING" | "SENT" | "FAILED";
 }
 
 export interface SimState {
@@ -195,12 +224,16 @@ export interface SimState {
   clock: number;
   /** "results" until the file is found locked, then "backup". */
   saveTarget: "results" | "backup";
-  runAlertSent: boolean;
+  /** null until the alert company is checked, false when EX-11 skips Rule B for the run. */
+  alertCheck: boolean | null;
+  /** Side of the threshold of the last good alert-company price, remembered between readings. */
+  lastSide: Side | null;
+  lastGoodPrice: number | null;
   rows: OutputRow[];
   /** Row being built, or -1. */
   rowIndex: number;
   exceptions: ExceptionEvent[];
-  notifications: SimNotification[];
+  emails: SimEmail[];
   log: LogEvent[];
   visitedEdges: string[];
   visitedNodes: NodeId[];
@@ -219,14 +252,16 @@ const BRANCH: Partial<Record<NodeId, Partial<Record<Choice, NodeId>>>> = {
   pricesValid: { yes: "cfgOk", no: "cfgError" },
   pageOk: { yes: "readDropdown", no: "pageRetry" },
   pageRetry: { yes: "openPage", no: "pageFail" },
-  hasCompanies: { yes: "companyStart", no: "ddFail" },
+  hasCompanies: { yes: "alertCoOk", no: "ddFail" },
+  alertCoOk: { yes: "companyStart", no: "alertSkip" },
   nameShown: { yes: "readingStart", no: "nameRetry" },
   nameRetry: { yes: "companyStart", no: "companyFailed" },
   priceValid: { yes: "lutChanged", no: "priceRetry" },
   priceRetry: { yes: "readingStart", no: "priceError" },
   lutChanged: { yes: "ruleB", no: "stale" },
-  ruleB: { yes: "alertSent", no: "skipAlert" },
-  alertSent: { yes: "skipDup", no: "notify" },
+  ruleB: { yes: "crossed", no: "skipAlert" },
+  crossed: { yes: "sendEmail", no: "noCross" },
+  emailOk: { yes: "isR3", no: "emailFail" },
   isR3: { yes: "r3Ok", no: "writeRow" },
   r3Ok: { yes: "ruleExists", no: "noDecision" },
   ruleExists: { yes: "compare", no: "noRule" },
@@ -244,14 +279,16 @@ const NEXT: Partial<Record<NodeId, NodeId>> = {
   pageFail: "close",
   readDropdown: "hasCompanies",
   ddFail: "close",
+  alertSkip: "companyStart",
   unexpected: "close",
   companyFailed: "moreCompanies",
   readingStart: "priceValid",
   priceError: "isR3",
   stale: "isR3",
   skipAlert: "isR3",
-  skipDup: "isR3",
-  notify: "isR3",
+  noCross: "isR3",
+  sendEmail: "emailOk",
+  emailFail: "isR3",
   noDecision: "writeRow",
   noRule: "writeRow",
   buy: "writeRow",
@@ -266,7 +303,7 @@ const NEXT: Partial<Record<NodeId, NodeId>> = {
 const CONFIG_CHECKS: NodeId[] = ["cfgExists", "settingsValid", "pricesValid"];
 
 /** Branches a learner may force with "Override for teaching". The rest follow counts, retries and the config. */
-const FORCEABLE: NodeId[] = ["pageOk", "nameShown", "priceValid", "lutChanged", "ruleB", "alertSent", "saved"];
+const FORCEABLE: NodeId[] = ["pageOk", "nameShown", "priceValid", "lutChanged", "ruleB", "crossed", "emailOk", "saved"];
 
 export const STOP_CODES: ExCode[] = ["EX-01", "EX-02", "EX-07", "EX-09"];
 
@@ -328,10 +365,11 @@ export const EXCEPTIONS: ExceptionInfo[] = [
   },
   {
     code: "EX-06",
-    title: "Company missing from config",
-    detected: "No expected price for the company in the config file.",
-    action: "No decision guessed.",
-    recorded: "Decision = UNMATCHED_COMPANY; log WARNING.",
+    title: "Expected price not found",
+    detected:
+      "No expected price in the config file for the company in the search box, for example when the two names don't match.",
+    action: "No decision guessed for that company; the run goes on.",
+    recorded: 'Decision = EXPECTED_PRICE_NOT_FOUND; log WARNING; Error "No expected price for <company> in the config file".',
     priority: "Medium",
     stops: false,
   },
@@ -364,12 +402,22 @@ export const EXCEPTIONS: ExceptionInfo[] = [
     stops: true,
   },
   {
-    code: "EX-10",
-    title: "Same notification again",
-    detected: "Exenon UI Pharma stays below the threshold on later readings.",
-    action: "Remember 'already alerted' for the rest of the run.",
-    recorded: "Notify once; later rows BelowThreshold = Yes, AlertSent = No.",
-    priority: "Medium",
+    code: "EX-11",
+    title: "Alert company not found",
+    detected: "Right after Step 4 reads the dropdown: the config's alert company matches no dropdown name.",
+    action: "Skip Rule B for the whole run. Readings and decisions still run for every company.",
+    recorded:
+      'Log ERROR naming the config value; BelowThreshold and AlertSent blank; summary says "Alert check skipped: alert company not found".',
+    priority: "High",
+    stops: false,
+  },
+  {
+    code: "EX-12",
+    title: "Email failed",
+    detected: "Sending the crossing email raises an error.",
+    action: "No retry; the run goes on.",
+    recorded: "Log ERROR; AlertSent = FAILED on that row.",
+    priority: "High",
     stops: false,
   },
 ];
@@ -436,6 +484,15 @@ export function backupPath(config: SimConfig, runId: string): string {
   return `${dir}results_backup_${runId}.xlsx`;
 }
 
+export function alertCompanyOf(config: SimConfig): string {
+  return config.alertCompany.trim();
+}
+
+/** BELOW when strictly under the threshold; exactly the threshold counts as ABOVE. */
+export function sideOf(price: number, threshold: number): Side {
+  return price < threshold ? "BELOW" : "ABOVE";
+}
+
 /** First problem with interval, retries, threshold or output path, or null. */
 export function settingsProblem(config: SimConfig): string | null {
   if (intervalOf(config) === null) return `Interval is invalid: ${describeInvalid(config.intervalSec)}`;
@@ -496,7 +553,7 @@ export function makeRunId(date: Date): string {
   return `RUN-${y}${m}${d}-0930`;
 }
 
-export function createInitialState(config: SimConfig, runDate: Date = new Date()): SimState {
+export function createInitialState(_config: SimConfig, runDate: Date = new Date()): SimState {
   return {
     current: null,
     runId: makeRunId(runDate),
@@ -511,11 +568,13 @@ export function createInitialState(config: SimConfig, runDate: Date = new Date()
     exitCode: null,
     clock: 0,
     saveTarget: "results",
-    runAlertSent: config.initialAlertSent,
+    alertCheck: null,
+    lastSide: null,
+    lastGoodPrice: null,
     rows: [],
     rowIndex: -1,
     exceptions: [],
-    notifications: [],
+    emails: [],
     log: [],
     visitedEdges: [],
     visitedNodes: [],
@@ -602,6 +661,13 @@ export function evaluate(node: NodeId, state: SimState, config: SimConfig): { an
         ? { answer: "yes", reason: `${list.length} company(ies) found, not counting the placeholder.` }
         : { answer: "no", reason: "Only the placeholder option is in the dropdown." };
     }
+    case "alertCoOk": {
+      const target = alertCompanyOf(config);
+      if (target === "") return { answer: "no", reason: "The alert company in the config file is blank." };
+      return (state.dropdown ?? []).includes(target)
+        ? { answer: "yes", reason: `"${target}" from the config file is in the dropdown.` }
+        : { answer: "no", reason: `"${target}" from the config file matches no dropdown name.` };
+    }
     case "nameShown":
       if (!company) return null;
       return works(company.search, state.searchAttempt)
@@ -627,22 +693,37 @@ export function evaluate(node: NodeId, state: SimState, config: SimConfig): { an
     }
     case "ruleB": {
       const name = company?.name ?? "";
+      const target = alertCompanyOf(config);
+      if (state.alertCheck === false)
+        return { answer: "no", reason: "The alert check is skipped for this run (EX-11)." };
+      return name === target
+        ? { answer: "yes", reason: `"${name}" is the alert company, so check for a crossing.` }
+        : { answer: "no", reason: `"${name}" is not the alert company "${target}".` };
+    }
+    case "crossed": {
       const price = row?.price ?? null;
-      if (name !== TARGET_COMPANY) return { answer: "no", reason: `"${name}" is not "${TARGET_COMPANY}".` };
       if (price === null || threshold === null) return { answer: "no", reason: "There is no price to compare." };
-      if (price < threshold) return { answer: "yes", reason: `${fmtMoney(price)} is strictly below ${fmtMoney(threshold)}.` };
+      const side = sideOf(price, threshold);
+      const t = fmtMoney(threshold);
+      const where = side === "BELOW" ? `below ${t}` : price === threshold ? `exactly ${t}, which counts as above` : `above ${t}`;
+      if (state.lastSide === null)
+        return side === "BELOW"
+          ? { answer: "yes", reason: `First good reading: ${fmtMoney(price)} is ${where}, so email that it is below.` }
+          : { answer: "no", reason: `First good reading: ${fmtMoney(price)} is ${where}. This sets the starting side; no email.` };
+      if (side !== state.lastSide)
+        return {
+          answer: "yes",
+          reason: `Crossed ${side === "BELOW" ? "down" : "up"}: last good price ${fmtMoney(state.lastGoodPrice)} was ${state.lastSide.toLowerCase()} ${t}, now ${fmtMoney(price)} is ${where}.`,
+        };
       return {
         answer: "no",
-        reason:
-          price === threshold
-            ? `${fmtMoney(price)} equals the threshold — exactly ${fmtMoney(threshold)} is not below it.`
-            : `${fmtMoney(price)} is not below ${fmtMoney(threshold)}.`,
+        reason: `Still on the same side: last good price ${fmtMoney(state.lastGoodPrice)}, now ${fmtMoney(price)} is ${where}.`,
       };
     }
-    case "alertSent":
-      return state.runAlertSent
-        ? { answer: "yes", reason: "An alert was already sent earlier in this run." }
-        : { answer: "no", reason: "No alert has been sent in this run yet." };
+    case "emailOk":
+      return config.emailFails
+        ? { answer: "no", reason: "The mail server refused the email (simulated)." }
+        : { answer: "yes", reason: "The email was accepted (simulated; no real mail is sent)." };
     case "isR3":
       return state.reading === 3
         ? { answer: "yes", reason: "This is Reading 3, so Rule C runs now." }
@@ -734,7 +815,7 @@ const DECISION_OF: Partial<Record<NodeId, Decision>> = {
   buy: "BUY",
   sell: "SELL",
   hold: "HOLD",
-  noRule: "UNMATCHED_COMPANY",
+  noRule: "EXPECTED_PRICE_NOT_FOUND",
   noDecision: "NO_DECISION",
 };
 
@@ -755,7 +836,10 @@ function markNotProcessed(s: SimState): OutputRow[] {
 export interface RunSummary {
   rowsWritten: number;
   toBackup: number;
+  /** Emails that went out. */
   alerts: number;
+  emailsFailed: number;
+  alertCheckSkipped: boolean;
   exceptions: number;
   perCompany: { company: string; decision: Decision | null; status: "done" | "FAILED" | "NOT_PROCESSED" | "not reached" }[];
 }
@@ -765,7 +849,9 @@ export function summarize(state: SimState): RunSummary {
   return {
     rowsWritten: state.rows.filter((r) => r.saved !== null).length,
     toBackup: state.rows.filter((r) => r.saved === "backup").length,
-    alerts: state.notifications.length,
+    alerts: state.emails.filter((e) => e.status === "SENT").length,
+    emailsFailed: state.emails.filter((e) => e.status === "FAILED").length,
+    alertCheckSkipped: state.alertCheck === false,
     exceptions: state.exceptions.length,
     perCompany: list.map((company, i) => {
       const rows = state.rows.filter((r) => r.companyIndex === i);
@@ -856,6 +942,18 @@ function enter(prev: SimState, node: NodeId, config: SimConfig): SimState {
     case "hasCompanies":
       note = "Is there at least 1 real company, not counting the placeholder?";
       break;
+    case "alertCoOk":
+      note = `Is the alert company from the config file, "${alertCompanyOf(config)}", one of the dropdown names?`;
+      break;
+    case "alertSkip": {
+      const value = alertCompanyOf(config);
+      const text =
+        value === "" ? "Alert company in the config file is blank" : `Alert company "${value}" from the config file is not in the dropdown`;
+      code = "EX-11";
+      s = addException({ ...s, alertCheck: false }, "EX-11", text, null, null);
+      note = `EX-11 · ${text}. Log ERROR. Rule B is skipped for the whole run, so BelowThreshold and AlertSent stay blank. Readings and decisions still run for every company.`;
+      break;
+    }
     case "ddFail": {
       const text = config.dropdownFound ? "Dropdown has only the placeholder option" : "Dropdown not found (page changed)";
       code = "EX-02";
@@ -866,7 +964,16 @@ function enter(prev: SimState, node: NodeId, config: SimConfig): SimState {
     case "companyStart": {
       const index = from === "nameRetry" ? s.companyIndex : from === "moreCompanies" ? s.companyIndex + 1 : 0;
       const attempt = from === "nameRetry" ? s.searchAttempt + 1 : 1;
-      s = { ...s, companyIndex: index, searchAttempt: attempt, reading: 0, attempt: 1, rowIndex: -1, clock: s.clock + 1 };
+      s = {
+        ...s,
+        alertCheck: s.alertCheck ?? true,
+        companyIndex: index,
+        searchAttempt: attempt,
+        reading: 0,
+        attempt: 1,
+        rowIndex: -1,
+        clock: s.clock + 1,
+      };
       note =
         attempt === 1
           ? `Step 5: company ${index + 1} of ${s.dropdown?.length ?? 0}, "${name()}". Select it and click Search once.`
@@ -951,11 +1058,11 @@ function enter(prev: SimState, node: NodeId, config: SimConfig): SimState {
           status: "PRICE_ERROR",
           price: null,
           belowThreshold: null,
-          alertSent: false,
+          alertSent: s.alertCheck === false ? null : false,
           error: `EX-04 Price ${showRaw(last)} after ${tries(s.attempt)}`,
         }),
       };
-      note = `EX-04 · ${text}. Status PRICE_ERROR, no alert and no decision from this reading. The run continues.`;
+      note = `EX-04 · ${text}. Status PRICE_ERROR, no alert and no decision from this reading. The alert check skips it, so the next good reading is compared with the last good one. The run continues.`;
       break;
     }
     case "lutChanged":
@@ -972,16 +1079,17 @@ function enter(prev: SimState, node: NodeId, config: SimConfig): SimState {
           status: "STALE",
           price: parsePrice(currentRaw(s, config)),
           belowThreshold: null,
-          alertSent: false,
+          alertSent: s.alertCheck === false ? null : false,
           error: `EX-05 Last Updated unchanged (${row?.lastUpdated ?? ""})`,
         }),
       };
-      note = `EX-05 · ${text}. Status STALE, log WARNING, no alert and no decision from this reading. No extra waiting.`;
+      note = `EX-05 · ${text}. Status STALE, log WARNING, no alert and no decision from this reading. The alert check skips it. No extra waiting.`;
       break;
     }
     case "ruleB": {
       const price = parsePrice(currentRaw(s, config));
-      const isTarget = name() === TARGET_COMPANY;
+      const target = alertCompanyOf(config);
+      const isTarget = name() === target && s.alertCheck !== false;
       s = {
         ...s,
         rows: patchRow(s, {
@@ -990,36 +1098,86 @@ function enter(prev: SimState, node: NodeId, config: SimConfig): SimState {
           belowThreshold: isTarget && price !== null && threshold !== null ? price < threshold : null,
         }),
       };
-      note = `Rule B: is the company exactly "${TARGET_COMPANY}" AND the price below ${fmtMoney(threshold)}? BelowThreshold is only filled for ${TARGET_COMPANY}.`;
+      note =
+        s.alertCheck === false
+          ? "Rule B: the alert check is skipped for this run (EX-11)."
+          : `Rule B: is this "${target}", the alert company from the config file? BelowThreshold is only filled for it.`;
       break;
     }
     case "skipAlert":
-      s = { ...s, rows: patchRow(s, { alertSent: false }) };
-      note = "Rule B not met — no alert. AlertSent = No on this row.";
+      s = { ...s, rows: patchRow(s, { alertSent: s.alertCheck === false ? null : false }) };
+      note =
+        s.alertCheck === false
+          ? "Alert check skipped (EX-11): BelowThreshold and AlertSent stay blank."
+          : "Not the alert company, so no alert. AlertSent = No on this row.";
       break;
-    case "alertSent":
-      note = `Has an alert already gone out in this run? Run-level AlertSent is ${s.runAlertSent ? "Yes" : "No"}.`;
+    case "crossed":
+      note = `Has the price crossed ${fmtMoney(threshold)} since the last good reading? Remembered side: ${s.lastSide ?? "none yet"}.`;
       break;
-    case "skipDup":
-      code = "EX-10";
-      s = addException(s, "EX-10", `Reading ${s.reading} for ${name()} is below again; no second alert`, name(), s.reading);
-      s = { ...s, rows: patchRow(s, { alertSent: false }) };
-      note = "EX-10 · Already alerted in this run, so no second notification. BelowThreshold = Yes, AlertSent = No.";
-      break;
-    case "notify": {
+    case "noCross": {
       const price = currentRow(s)?.price ?? null;
-      const text = `${name()} price ${fmtMoney(price)} is below ${fmtMoney(threshold)} (Reading ${s.reading}, ${clockText(s.clock)}).`;
+      const side = price !== null && threshold !== null ? sideOf(price, threshold) : s.lastSide;
+      const first = s.lastSide === null;
+      s = { ...s, lastSide: side, lastGoodPrice: price ?? s.lastGoodPrice, rows: patchRow(s, { alertSent: false }) };
+      note = first
+        ? `No email. Starting side set to ${side ?? "?"}. AlertSent = No.`
+        : `No crossing, so no email. Remembered side stays ${side ?? "?"}. AlertSent = No.`;
+      break;
+    }
+    case "sendEmail": {
+      const price = currentRow(s)?.price ?? 0;
+      const thr = threshold ?? 0;
+      const direction: Direction = sideOf(price, thr) === "BELOW" ? "DOWN" : "UP";
+      const verb = direction === "DOWN" ? "fell below" : "rose above";
+      const time = clockText(s.clock);
+      const prev = s.lastGoodPrice;
+      const subject = `${config.emailSubjectPrefix.trim()} ${name()} ${verb} ${fmtMoney(thr)}`.trim();
+      const body = `${name()} ${verb} ${fmtMoney(thr)}: ${prev === null ? "first reading" : `was ${fmtMoney(prev)}`}, now ${fmtMoney(price)} at ${time} (Reading ${s.reading}). Run ${s.runId}.`;
+      const email: SimEmail = {
+        company: name(),
+        reading: s.reading,
+        direction,
+        price,
+        previousPrice: prev,
+        threshold: thr,
+        time,
+        runId: s.runId,
+        to: config.emailTo.trim(),
+        from: config.emailFrom.trim(),
+        subject,
+        body,
+        status: "SENDING",
+      };
+      s = { ...s, lastSide: sideOf(price, thr), lastGoodPrice: price, emails: [...s.emails, email] };
+      note = `Send the crossing email (simulated, no real mail): "${subject}". Remembered side is now ${s.lastSide}.`;
+      break;
+    }
+    case "emailOk":
+      note = "Did the email go out?";
+      break;
+    case "emailFail": {
+      const email = s.emails[s.emails.length - 1];
+      const text = `Email to ${email?.to || "(no recipients)"} about ${name()} failed (Reading ${s.reading})`;
+      code = "EX-12";
+      s = addException(s, "EX-12", text, name(), s.reading);
+      const row = currentRow(s);
       s = {
         ...s,
-        runAlertSent: true,
-        rows: patchRow(s, { alertSent: true }),
-        notifications: [...s.notifications, { company: name(), reading: s.reading, text }],
+        emails: s.emails.map((x, i) => (i === s.emails.length - 1 ? { ...x, status: "FAILED" as const } : x)),
+        rows: patchRow(s, { alertSent: "FAILED", error: joinError(row?.error ?? "", "EX-12 Email failed") }),
       };
-      note = `Simulated notification at the moment of the reading (console + log): ${text} Run-level AlertSent = Yes.`;
+      note = `EX-12 · ${text}. Log ERROR, AlertSent = FAILED. The run goes on.`;
       break;
     }
     case "isR3":
-      note = "Rule C only runs after Reading 3.";
+      if (from === "emailOk") {
+        s = {
+          ...s,
+          emails: s.emails.map((x, i) => (i === s.emails.length - 1 ? { ...x, status: "SENT" as const } : x)),
+          rows: patchRow(s, { alertSent: true }),
+        };
+        note = "Email sent (simulated). AlertSent = Yes on this row. Rule C only runs after Reading 3.";
+      } else note = "Rule C only runs after Reading 3.";
       break;
     case "r3Ok":
       note = "Rule C uses the Reading 3 price, so Reading 3 must have Status OK.";
@@ -1038,9 +1196,15 @@ function enter(prev: SimState, node: NodeId, config: SimConfig): SimState {
       break;
     case "noRule":
       code = "EX-06";
-      s = addException(s, "EX-06", `No expected price for "${name()}" in the config file`, name(), 3);
-      s = { ...s, rows: patchRow(s, { decision: "UNMATCHED_COMPANY", error: `EX-06 Unmatched: no rule for ${name()}` }) };
-      note = `EX-06 · Decision = UNMATCHED_COMPANY. The config file has no expected price for ${name()}, so nothing is guessed.`;
+      s = addException(s, "EX-06", `No expected price for ${name()} in the config file`, name(), 3);
+      s = {
+        ...s,
+        rows: patchRow(s, {
+          decision: "EXPECTED_PRICE_NOT_FOUND",
+          error: `EX-06 No expected price for ${name()} in the config file`,
+        }),
+      };
+      note = `EX-06 · Decision = EXPECTED_PRICE_NOT_FOUND. The config file has no expected price for ${name()}, so nothing is guessed. The run goes on.`;
       break;
     case "compare":
       note = `Compare the Reading 3 price ${fmtMoney(currentRow(s)?.price ?? null)} with the expected price ${fmtMoney(expectedFor(config, name()))}.`;
@@ -1077,7 +1241,9 @@ function enter(prev: SimState, node: NodeId, config: SimConfig): SimState {
     case "summary": {
       const sum = summarize(s);
       const decisions = sum.perCompany.map((p) => `${p.company}: ${p.decision ?? p.status}`).join(", ");
-      note = `Step 10: summary — ${sum.rowsWritten} row(s) written${sum.toBackup > 0 ? ` (${sum.toBackup} to the backup file)` : ""}, ${sum.alerts} notification(s), ${sum.exceptions} exception(s). ${decisions}.`;
+      const failed = sum.emailsFailed > 0 ? ` (${sum.emailsFailed} failed)` : "";
+      const skipped = sum.alertCheckSkipped ? " Alert check skipped: alert company not found." : "";
+      note = `Step 10: summary — ${sum.rowsWritten} row(s) written${sum.toBackup > 0 ? ` (${sum.toBackup} to the backup file)` : ""}, ${sum.alerts} email(s) sent${failed}, ${sum.exceptions} exception(s).${skipped} ${decisions}.`;
       break;
     }
     case "close":
@@ -1088,7 +1254,7 @@ function enter(prev: SimState, node: NodeId, config: SimConfig): SimState {
       s = { ...s, done: true, exitCode, reading: 0 };
       note = s.stopped
         ? `Run stopped by ${s.stopped}. Exit code ${exitCode}.`
-        : `Run complete. Exit code 0. ${s.notifications.length} notification(s), ${summarize(s).rowsWritten} row(s) written.`;
+        : `Run complete. Exit code 0. ${summarize(s).alerts} email(s) sent, ${summarize(s).rowsWritten} row(s) written.`;
       break;
     }
   }
@@ -1206,7 +1372,11 @@ export function defaultConfig(): SimConfig {
     companies: defaultCompanies(),
     fileLocked: false,
     unexpectedAt: 0,
-    initialAlertSent: false,
+    alertCompany: TARGET_COMPANY,
+    emailTo: "alerts@example.com",
+    emailFrom: "pricebot@example.com",
+    emailSubjectPrefix: "[Price bot]",
+    emailFails: false,
   };
 }
 
@@ -1231,19 +1401,25 @@ export const PRESETS: Preset[] = [
   {
     id: "default",
     label: "Default run",
-    hint: "3 companies: one alert on Exenon Reading 1, then BUY, SELL and HOLD",
+    hint: "Exenon 65, 72, 68 — an email on each $70 crossing (3), then BUY, SELL and HOLD",
     build: defaultConfig,
+  },
+  {
+    id: "crosses-twice",
+    label: "Crosses twice",
+    hint: "Exenon 71, 69, 75 — no email at $71, 'fell below' at $69, 'rose above' at $75",
+    build: () => withCompany(defaultConfig(), 0, { readings: ["71", "69", "75"] }),
   },
   {
     id: "boundary",
     label: "Threshold boundary",
-    hint: "Exenon 70, 69.99, 70 — exactly $70 is not below",
+    hint: "Exenon 70, 69.99, 70 — exactly $70 counts as above, so 'below' then 'above'",
     build: () => withCompany(defaultConfig(), 0, { readings: ["70", "69.99", "70"] }),
   },
   {
-    id: "repeated",
-    label: "Alert only once (EX-10)",
-    hint: "Exenon 65, 64, 63 — one notification, then EX-10 skips the repeats",
+    id: "stays-below",
+    label: "Stays below",
+    hint: "Exenon 65, 64, 63 — one email on Reading 1, then no repeats",
     build: () => withCompany(defaultConfig(), 0, { readings: ["65", "64", "63"] }),
   },
   {
@@ -1255,7 +1431,7 @@ export const PRESETS: Preset[] = [
   {
     id: "price-error",
     label: "Price error (EX-04)",
-    hint: "Exenon Reading 2 blank twice — PRICE_ERROR, Reading 3 still runs",
+    hint: "Exenon Reading 2 blank twice — PRICE_ERROR is skipped by the alert check, Reading 3 still runs",
     build: () => withCompany(defaultConfig(), 0, { readings: ["65", "", "68"] }),
   },
   {
@@ -1277,10 +1453,22 @@ export const PRESETS: Preset[] = [
     build: () => withCompany(defaultConfig(), 1, { search: "always" }),
   },
   {
-    id: "unmatched",
-    label: "No expected price (EX-06)",
-    hint: "Company C missing from the config file — UNMATCHED_COMPANY",
+    id: "expected-missing",
+    label: "Expected price not found (EX-06)",
+    hint: "Company C missing from the config file — EXPECTED_PRICE_NOT_FOUND, run goes on",
     build: () => ({ ...defaultConfig(), rules: defaultRules().filter((r) => r.company !== "Company C") }),
+  },
+  {
+    id: "alert-company-missing",
+    label: "Alert company not found (EX-11)",
+    hint: "Config says 'Exenon Pharma', which isn't in the dropdown — no alert check, decisions still run",
+    build: () => ({ ...defaultConfig(), alertCompany: "Exenon Pharma" }),
+  },
+  {
+    id: "email-failed",
+    label: "Email failed (EX-12)",
+    hint: "Mail server refuses the email — AlertSent = FAILED, run goes on",
+    build: () => ({ ...defaultConfig(), emailFails: true }),
   },
   {
     id: "file-locked",

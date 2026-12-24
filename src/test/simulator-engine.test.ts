@@ -32,8 +32,8 @@ function stepUntil(c: SimConfig, stop: (s: SimState) => boolean): SimState {
 describe("default run over 3 companies", () => {
   const s = run(DEFAULT_CONFIG);
 
-  it("checks the config, opens the page and reads the dropdown before the first company", () => {
-    expect(s.visitedNodes.slice(0, 11)).toEqual([
+  it("checks the config, opens the page, reads the dropdown and checks the alert company before the first company", () => {
+    expect(s.visitedNodes.slice(0, 12)).toEqual([
       "begin",
       "cfgExists",
       "settingsValid",
@@ -43,6 +43,7 @@ describe("default run over 3 companies", () => {
       "pageOk",
       "readDropdown",
       "hasCompanies",
+      "alertCoOk",
       "companyStart",
       "nameShown",
     ]);
@@ -63,9 +64,13 @@ describe("default run over 3 companies", () => {
     expect(s.rows.map((r) => r.decision)).toEqual([null, null, "BUY", null, null, "SELL", null, null, "HOLD"]);
   });
 
-  it("sends one notification, on Exenon Reading 1, and fills BelowThreshold for Exenon only", () => {
-    expect(s.notifications).toHaveLength(1);
-    expect(s.notifications[0]).toMatchObject({ company: "Exenon UI Pharma", reading: 1 });
+  it("emails Exenon on every $70 crossing (65, 72, 68) and fills BelowThreshold for Exenon only", () => {
+    expect(s.emails.map((e) => [e.reading, e.direction, e.status])).toEqual([
+      [1, "DOWN", "SENT"],
+      [2, "UP", "SENT"],
+      [3, "DOWN", "SENT"],
+    ]);
+    expect(rowsOf(s, "Exenon UI Pharma").map((r) => r.alertSent)).toEqual([true, true, true]);
     expect(rowsOf(s, "Exenon UI Pharma").map((r) => r.belowThreshold)).toEqual([true, false, true]);
     expect(rowsOf(s, "Company C").map((r) => r.belowThreshold)).toEqual([null, null, null]);
   });
@@ -74,7 +79,7 @@ describe("default run over 3 companies", () => {
     expect(s.visitedNodes.slice(-3)).toEqual(["summary", "close", "end"]);
     expect(s.exitCode).toBe(0);
     expect(s.stopped).toBeNull();
-    expect(summarize(s)).toMatchObject({ rowsWritten: 9, alerts: 1 });
+    expect(summarize(s)).toMatchObject({ rowsWritten: 9, alerts: 3, emailsFailed: 0, alertCheckSkipped: false });
   });
 
   it("uses the interval between readings of one company", () => {
@@ -87,27 +92,90 @@ describe("default run over 3 companies", () => {
   });
 });
 
-describe("Rule B", () => {
-  it("exactly $70 is not below the threshold; 69.99 is", () => {
-    const ex = rowsOf(run(presetConfig("boundary")), "Exenon UI Pharma");
+describe("Rule B: crossing alerts", () => {
+  const exenon = "Exenon UI Pharma";
+
+  it("71, 69, 75: no email at $71, 'fell below' at $69, 'rose above' at $75", () => {
+    const s = run(presetConfig("crosses-twice"));
+    expect(rowsOf(s, exenon).map((r) => r.alertSent)).toEqual([false, true, true]);
+    expect(rowsOf(s, exenon).map((r) => r.belowThreshold)).toEqual([false, true, false]);
+    expect(s.emails).toHaveLength(2);
+    expect(s.emails[0]).toMatchObject({ direction: "DOWN", previousPrice: 71, price: 69, reading: 2, runId: s.runId });
+    expect(s.emails[1]).toMatchObject({ direction: "UP", previousPrice: 69, price: 75, reading: 3 });
+    expect(s.emails[0]?.subject).toBe("[Price bot] Exenon UI Pharma fell below $70.00");
+    expect(s.emails[1]?.subject).toBe("[Price bot] Exenon UI Pharma rose above $70.00");
+    expect(s.emails[1]?.body).toContain("RUN-20261223-0930");
+    expect(s.emails[0]?.to).toBe("alerts@example.com");
+    expect(rowsOf(s, exenon)[2]?.decision).toBe("HOLD");
+  });
+
+  it("exactly $70 counts as above: 70, 69.99, 70 sends 'below' then 'above'", () => {
+    const s = run(presetConfig("boundary"));
+    const ex = rowsOf(s, exenon);
     expect(ex.map((r) => r.belowThreshold)).toEqual([false, true, false]);
-    expect(ex.map((r) => r.alertSent)).toEqual([false, true, false]);
+    expect(ex.map((r) => r.alertSent)).toEqual([false, true, true]);
+    expect(s.emails.map((e) => e.direction)).toEqual(["DOWN", "UP"]);
   });
 
-  it("EX-10: only one notification when Exenon stays below", () => {
-    const s = run(presetConfig("repeated"));
-    expect(s.notifications).toHaveLength(1);
-    expect(rowsOf(s, "Exenon UI Pharma").map((r) => r.alertSent)).toEqual([true, false, false]);
-    expect(codes(s).filter((c) => c === "EX-10")).toHaveLength(2);
+  it("Reading 1 below sends one email; staying below sends no repeats", () => {
+    const s = run(presetConfig("stays-below"));
+    expect(s.emails).toHaveLength(1);
+    expect(s.emails[0]).toMatchObject({ reading: 1, direction: "DOWN", previousPrice: null });
+    expect(rowsOf(s, exenon).map((r) => r.alertSent)).toEqual([true, false, false]);
   });
 
-  it("never alerts for another company, even below the threshold", () => {
+  it("PRICE_ERROR is skipped: the next good reading is compared with the last good one", () => {
+    const same = run(presetConfig("price-error"));
+    expect(same.emails).toHaveLength(1);
+    expect(rowsOf(same, exenon)[2]?.alertSent).toBe(false);
+    const c = presetConfig("price-error");
+    const crossed = run({ ...c, companies: c.companies.map((x, i) => (i === 0 ? { ...x, readings: ["65", "", "75"] as [string, string, string] } : x)) });
+    expect(crossed.emails.map((e) => [e.reading, e.direction, e.previousPrice])).toEqual([
+      [1, "DOWN", null],
+      [3, "UP", 65],
+    ]);
+  });
+
+  it("STALE is skipped by the alert check", () => {
+    const c = defaultConfig();
+    const s = run({
+      ...c,
+      companies: c.companies.map((x, i) =>
+        i === 0 ? { ...x, readings: ["65", "75", "68"] as [string, string, string], refreshed: [true, false, true] as [boolean, boolean, boolean] } : x,
+      ),
+    });
+    expect(rowsOf(s, exenon).map((r) => r.status)).toEqual(["OK", "STALE", "OK"]);
+    expect(s.emails).toHaveLength(1);
+  });
+
+  it("never emails another company, even below the threshold", () => {
     const s = run(presetConfig("default"));
     expect(rowsOf(s, "Company C").every((r) => r.alertSent === false)).toBe(true);
+    expect(s.emails.every((e) => e.company === exenon)).toBe(true);
   });
 
-  it("sends nothing when the alert was already sent before the run", () => {
-    expect(run({ ...defaultConfig(), initialAlertSent: true }).notifications).toHaveLength(0);
+  it("EX-12: a failed email is AlertSent = FAILED and the run goes on", () => {
+    const s = run(presetConfig("email-failed"));
+    expect(rowsOf(s, exenon).map((r) => r.alertSent)).toEqual(["FAILED", "FAILED", "FAILED"]);
+    expect(rowsOf(s, exenon)[0]?.error).toContain("EX-12");
+    expect(codes(s).filter((c) => c === "EX-12")).toHaveLength(3);
+    expect(s.emails.every((e) => e.status === "FAILED")).toBe(true);
+    expect(s.rows).toHaveLength(9);
+    expect(s.exitCode).toBe(0);
+    expect(summarize(s)).toMatchObject({ alerts: 0, emailsFailed: 3 });
+  });
+
+  it("EX-11: an alert company missing from the dropdown skips Rule B for the whole run", () => {
+    const s = run(presetConfig("alert-company-missing"));
+    expect(codes(s)).toEqual(["EX-11"]);
+    expect(s.exceptions[0]?.text).toContain('"Exenon Pharma"');
+    expect(s.visitedNodes).toContain("alertSkip");
+    expect(s.emails).toHaveLength(0);
+    expect(s.rows.every((r) => r.belowThreshold === null && r.alertSent === null)).toBe(true);
+    expect(s.rows.map((r) => r.decision)).toEqual([null, null, "BUY", null, null, "SELL", null, null, "HOLD"]);
+    expect(s.exitCode).toBe(0);
+    expect(summarize(s).alertCheckSkipped).toBe(true);
+    expect(s.log.find((l) => l.node === "summary")?.text).toContain("Alert check skipped: alert company not found");
   });
 });
 
@@ -178,12 +246,14 @@ describe("companies", () => {
     expect(codes(s)).not.toContain("EX-03");
   });
 
-  it("EX-06: a dropdown company with no expected price is UNMATCHED_COMPANY", () => {
-    const s = run(presetConfig("unmatched"));
+  it("EX-06: a dropdown company with no expected price is EXPECTED_PRICE_NOT_FOUND and the run goes on", () => {
+    const s = run(presetConfig("expected-missing"));
     expect(rowsOf(s, "Company C")[2]).toMatchObject({
-      decision: "UNMATCHED_COMPANY",
-      error: "EX-06 Unmatched: no rule for Company C",
+      decision: "EXPECTED_PRICE_NOT_FOUND",
+      error: "EX-06 No expected price for Company C in the config file",
     });
+    expect(s.exceptions.find((e) => e.code === "EX-06")?.text).toBe("No expected price for Company C in the config file");
+    expect(s.exitCode).toBe(0);
   });
 });
 

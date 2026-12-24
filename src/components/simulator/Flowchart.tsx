@@ -119,7 +119,7 @@ export function Flowchart({ state, config }: { state: SimState; config: SimConfi
         viewBox={`0 0 ${FLOW_W} ${FLOW_H}`}
         className="mx-auto block w-full max-w-[900px] min-w-[660px] font-sans"
         role="img"
-        aria-label="Flowchart of the whole price bot: config check, opening the page, the company loop with three readings, Rule B, Rule C, saving to Excel and the finish, with exceptions EX-01 to EX-10 and the active step highlighted"
+        aria-label="Flowchart of the whole price bot: config check, opening the page, the company loop with three readings, Rule B, Rule C, saving to Excel and the finish, with exceptions EX-01 to EX-12 and the active step highlighted"
       >
         <defs>
           {(["neutral", "yes", "no", "active"] as const).map((tone) => (

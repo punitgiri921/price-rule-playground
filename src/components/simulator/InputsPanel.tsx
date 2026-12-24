@@ -7,7 +7,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import {
-  TARGET_COMPANY,
+  alertCompanyOf,
   configProblem,
   expectedFor,
   fmtMoney,
@@ -172,9 +172,11 @@ function CompanyCard({
         </Button>
       </div>
       <p className="text-[11px] text-muted-foreground">
-        {company.name === TARGET_COMPANY ? "Rule B applies. " : "No alerts for this company. "}
+        {company.name === alertCompanyOf(config)
+          ? "Alert company: an email on each threshold crossing. "
+          : "No alerts for this company. "}
         {exp === null ? (
-          <span className="font-medium text-warn">No expected price → UNMATCHED_COMPANY</span>
+          <span className="font-medium text-warn">No expected price → EXPECTED_PRICE_NOT_FOUND</span>
         ) : (
           <>Expected {fmtMoney(exp)}</>
         )}
@@ -244,6 +246,7 @@ export function InputsPanel({ config, onChange }: { config: SimConfig; onChange:
       ...config,
       companies: config.companies.map((c) => (c.name === from ? { ...c, name: to } : c)),
       rules: config.rules.map((r) => (r.company === from ? { ...r, company: to } : r)),
+      alertCompany: alertCompanyOf(config) === from ? to : config.alertCompany,
     });
   const addCompany = () => {
     const name = newName.trim();
@@ -299,6 +302,42 @@ export function InputsPanel({ config, onChange }: { config: SimConfig; onChange:
         <p className="text-xs text-muted-foreground">
           The simulator never really waits; the interval only moves the CapturedAt clock.
         </p>
+        <div className="grid grid-cols-2 gap-2">
+          <div className="col-span-2">
+            <TextField
+              id="alert-company"
+              label="Alert company (EX-11 if not in the dropdown)"
+              value={config.alertCompany}
+              valid={config.companies.some((c) => c.name === alertCompanyOf(config))}
+              mono={false}
+              onChange={(alertCompany) => onChange({ ...config, alertCompany })}
+            />
+          </div>
+          <TextField
+            id="email-to"
+            label="Email recipients"
+            value={config.emailTo}
+            valid
+            onChange={(emailTo) => onChange({ ...config, emailTo })}
+          />
+          <TextField
+            id="email-from"
+            label="Email sender"
+            value={config.emailFrom}
+            valid
+            onChange={(emailFrom) => onChange({ ...config, emailFrom })}
+          />
+          <div className="col-span-2">
+            <TextField
+              id="email-subject"
+              label="Email subject prefix"
+              value={config.emailSubjectPrefix}
+              valid
+              onChange={(emailSubjectPrefix) => onChange({ ...config, emailSubjectPrefix })}
+            />
+          </div>
+        </div>
+        <p className="text-xs text-muted-foreground">No real email is sent. Each email shows in the Run tab.</p>
         <p
           data-testid="config-status"
           className={cn(
@@ -312,12 +351,12 @@ export function InputsPanel({ config, onChange }: { config: SimConfig; onChange:
 
       <Section
         title="Expected prices in the config file (Rule C)"
-        hint="A dropdown company with no row here ends in UNMATCHED_COMPANY (EX-06). An invalid price fails the config check."
+        hint="A dropdown company with no row here ends in EXPECTED_PRICE_NOT_FOUND (EX-06). An invalid price fails the config check."
       >
         <div className="space-y-2">
           {config.rules.length === 0 && (
             <p className="rounded-md border border-dashed px-3 py-2 text-xs text-muted-foreground">
-              No expected prices. Every company ends in UNMATCHED_COMPANY.
+              No expected prices. Every company ends in EXPECTED_PRICE_NOT_FOUND.
             </p>
           )}
           {config.rules.map((rule) => (
@@ -398,7 +437,7 @@ export function InputsPanel({ config, onChange }: { config: SimConfig; onChange:
 
       <Section
         title="Companies in the dropdown"
-        hint={`Read in this order, 3 readings each. Rule B only matches the exact name "${TARGET_COMPANY}". The retry value is read on every retry of an invalid reading.`}
+        hint={`Read in this order, 3 readings each. Rule B only matches the exact alert company name "${alertCompanyOf(config)}". The retry value is read on every retry of an invalid reading.`}
       >
         <div className="space-y-2">
           {config.companies.length === 0 && (
@@ -468,11 +507,11 @@ export function InputsPanel({ config, onChange }: { config: SimConfig; onChange:
           </Select>
         </div>
         <SwitchRow
-          id="already-sent"
-          label="Alert already sent"
-          hint="Run-level AlertSent starts as Yes."
-          checked={config.initialAlertSent}
-          onChange={(initialAlertSent) => onChange({ ...config, initialAlertSent })}
+          id="email-fails"
+          label="Email fails (EX-12)"
+          hint="The mail server refuses every email; AlertSent = FAILED and the run goes on."
+          checked={config.emailFails}
+          onChange={(emailFails) => onChange({ ...config, emailFails })}
         />
       </Section>
     </div>
